@@ -27,3 +27,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Screenshots background photo
+
+The interface pictures in `public/screens/` are drawn over a photo by michasager on Pixabay,
+free for use under the Pixabay Content License (https://pixabay.com/service/license-summary/).
+The menus are rendered with RAVEN's own UI code (raven-analog/raven, `docs/readme/render.py`).
