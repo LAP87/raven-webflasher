@@ -1,0 +1,161 @@
+// RAVEN Flasher server (Railway): serves the page and passes builds through from GitHub.
+//   GET /api/builds        the build list (schema 1), from the GitHub Releases of GITHUB_REPO
+//   GET /api/bundle/<id>   that build's bundle zip, from our own origin (GitHub's downloads send
+//                          no CORS headers), cached on disk and checked against its sha256
+// No accounts, no uploads, nothing stored about visitors. Node >= 22, no dependencies.
+//
+// Each release carries pairs of assets: raven-<...>.zip and raven-<...>.json (the build's entry:
+// id, channel, title, notes, date, git, mod_version, core, firmware, size, sha256).
+// Env: PORT (8080), GITHUB_REPO (Twotoz/raven), GITHUB_TOKEN (optional, raises the rate limit),
+//      LOCAL_BUILDS (a folder with builds.json + zips instead of GitHub, for development and tests),
+//      CACHE_DIR (.cache).
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { readFile, writeFile, mkdir, stat, rename } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { join, extname, normalize, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT ?? 8080);
+const REPO = process.env.GITHUB_REPO ?? "Twotoz/raven";
+const TOKEN = process.env.GITHUB_TOKEN ?? "";
+const LOCAL = process.env.LOCAL_BUILDS ?? "";
+const CACHE = process.env.CACHE_DIR ?? join(here, ".cache");
+const DIST = join(here, "dist");
+const LIST_TTL_MS = 5 * 60 * 1000;
+const ID_RE = /^raven-[A-Za-z0-9._-]{1,80}$/;
+const CHANNELS = new Set(["stable", "latest", "test"]);
+
+const gh = (url, accept = "application/vnd.github+json") =>
+  fetch(url, { headers: { accept, "user-agent": "raven-flasher", ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}) } });
+
+/** A build entry from a release's .json asset, checked; null when it doesn't qualify. */
+export function checkEntry(e, release) {
+  if (!e || typeof e !== "object" || !ID_RE.test(e.id ?? "")) return null;
+  if (!/^[0-9a-f]{64}$/.test(e.sha256 ?? "") || !Number.isFinite(e.size)) return null;
+  const channel = CHANNELS.has(e.channel) ? e.channel
+    : release?.prerelease ? "test" : /^v\d/.test(release?.tag_name ?? "") ? "stable" : "latest";
+  const s = (v, n = 200) => String(v ?? "").slice(0, n);
+  return {
+    id: e.id, channel, title: s(e.title || e.id, 80), notes: s(e.notes, 2000), date: s(e.date || release?.published_at, 40),
+    git: s(e.git, 40), mod_version: s(e.mod_version, 40), core: s(e.core, 40),
+    firmware: Array.isArray(e.firmware) ? e.firmware.map((f) => s(f, 20)) : [], size: e.size, sha256: e.sha256,
+    url: `/api/bundle/${e.id}`,
+  };
+}
+
+let listCache = { at: 0, builds: [], assets: new Map() };
+
+async function listFromGitHub() {
+  const r = await gh(`https://api.github.com/repos/${REPO}/releases?per_page=50`);
+  if (!r.ok) throw new Error(`GitHub releases: HTTP ${r.status}`);
+  const builds = [], assets = new Map();
+  for (const rel of await r.json()) {
+    if (rel.draft) continue;
+    for (const a of rel.assets ?? []) {
+      if (!a.name.startsWith("raven-") || !a.name.endsWith(".json")) continue;
+      const zip = rel.assets.find((z) => z.name === a.name.replace(/\.json$/, ".zip"));
+      if (!zip) continue;
+      const jr = await gh(a.url, "application/octet-stream");
+      if (!jr.ok) continue;
+      const e = checkEntry(await jr.json().catch(() => null), rel);
+      if (!e || assets.has(e.id)) continue;
+      builds.push(e);
+      assets.set(e.id, { url: zip.url, size: zip.size, sha256: e.sha256 });
+    }
+  }
+  return { builds, assets };
+}
+
+async function listFromLocal() {
+  const j = JSON.parse(await readFile(join(LOCAL, "builds.json"), "utf8"));
+  const builds = [], assets = new Map();
+  for (const raw of j.builds ?? []) {
+    const e = checkEntry(raw, null);
+    if (!e) continue;
+    builds.push(e);
+    assets.set(e.id, { file: join(LOCAL, `${e.id}.zip`), sha256: e.sha256 });
+  }
+  return { builds, assets };
+}
+
+async function buildList() {
+  if (Date.now() - listCache.at < LIST_TTL_MS) return listCache;
+  const l = LOCAL ? await listFromLocal() : await listFromGitHub();
+  const rank = { stable: 0, latest: 1, test: 2 };
+  l.builds.sort((a, b) => rank[a.channel] - rank[b.channel] || b.date.localeCompare(a.date));
+  listCache = { at: Date.now(), ...l };
+  return listCache;
+}
+
+/** The bundle as a cached file, downloaded once and checked against the listed sha256. */
+async function bundleFile(id) {
+  const { assets } = await buildList();
+  const a = assets.get(id);
+  if (!a) return null;
+  if (a.file) return a.file;
+  const path = join(CACHE, `${a.sha256}.zip`);
+  try { await stat(path); return path; } catch { /* not cached yet */ }
+  const r = await gh(a.url, "application/octet-stream");
+  if (!r.ok) throw new Error(`GitHub asset: HTTP ${r.status}`);
+  const data = Buffer.from(await r.arrayBuffer());
+  const sum = createHash("sha256").update(data).digest("hex");
+  if (sum !== a.sha256) throw new Error(`asset ${id}: sha256 mismatch`);
+  await mkdir(CACHE, { recursive: true });
+  await writeFile(`${path}.tmp`, data);
+  await rename(`${path}.tmp`, path);
+  return path;
+}
+
+const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".png": "image/png",
+  ".svg": "image/svg+xml", ".json": "application/json", ".woff2": "font/woff2", ".ico": "image/x-icon", ".txt": "text/plain; charset=utf-8" };
+
+const SECURITY = {
+  "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
+  "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
+};
+
+function send(res, code, body, type = "application/json") {
+  res.writeHead(code, { ...SECURITY, "content-type": type, "cache-control": "no-store" });
+  res.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+
+async function serveFile(res, path, headers = {}) {
+  const s = await stat(path);
+  res.writeHead(200, { ...SECURITY, "content-type": MIME[extname(path)] ?? "application/octet-stream", "content-length": s.size, ...headers });
+  createReadStream(path).pipe(res);
+}
+
+export const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? "/", "http://x");
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, { error: "method" });
+    if (url.pathname === "/api/builds") {
+      const { builds } = await buildList();
+      return send(res, 200, { schema: 1, repo: REPO, builds });
+    }
+    if (url.pathname.startsWith("/api/bundle/")) {
+      const id = url.pathname.slice("/api/bundle/".length);
+      if (!ID_RE.test(id)) return send(res, 400, { error: "bad id" });
+      const path = await bundleFile(id);
+      if (!path) return send(res, 404, { error: "unknown build" });
+      return serveFile(res, path, { "content-type": "application/zip", "cache-control": "public, max-age=31536000, immutable" });
+    }
+    if (url.pathname === "/healthz") return send(res, 200, { ok: true });
+    // the page (single page app: unknown paths get index.html)
+    const rel = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, "");
+    if (rel.includes("..")) return send(res, 400, { error: "path" });
+    let path = join(DIST, rel);
+    try { if (!(await stat(path)).isFile()) throw 0; } catch { path = join(DIST, "index.html"); }
+    const immutable = rel.startsWith("assets/");
+    return serveFile(res, path, { "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-cache" });
+  } catch (e) {
+    console.error(e);
+    send(res, 502, { error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1]))
+  server.listen(PORT, () => console.log(`raven-flasher on :${PORT} (${LOCAL ? `local builds ${LOCAL}` : `GitHub ${REPO}`})`));
