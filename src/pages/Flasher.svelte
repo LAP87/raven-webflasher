@@ -3,6 +3,7 @@
   import { fetchBuilds, loadBuild, selectionFor, RAVEN_MOD, type Build, type Bundle } from "../lib/builds.ts";
   import { makeGoggles, SUPPORTED_FIRMWARE, type GogState, type Step } from "../lib/goggles.ts";
   import { mockBuilds, mockLoad } from "../lib/mock.ts";
+  import GoggleStatus, { type Status } from "../components/GoggleStatus.svelte";
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
@@ -124,10 +125,39 @@
     { id: "finish", label: (t) => (t === "ram" ? "Running from RAM" : "Keep it, boot start") },
   ];
   const order: Phase[] = ["download", "upload", "start", "finish"];
+  // what the goggles' screen on the right shows
+  const status = $derived.by((): Status => {
+    if (busy) return { kind: "busy", title: busy };
+    if (screen === "install" && run) {
+      const k = Math.max(0, order.indexOf(run.phase));
+      return {
+        kind: "work",
+        title: run.remove ? "Removing RAVEN" : `${run.target === "ram" ? "Trying" : "Installing"} ${run.build.title}`,
+        phase: PHASES[k].label(run.target),
+        pct: Math.min(1, (k + run.pct) / order.length),
+      };
+    }
+    if (screen === "done" && run) {
+      return run.ok
+        ? { kind: "ok", title: run.remove ? "RAVEN removed" : "Ready to fly", sub: run.remove ? "Back to stock digital." : "Select Aircraft → ANALOG" }
+        : { kind: "fail", title: run.rolledBack ? "Rolled back" : "That did not work", sub: run.rolledBack ? "Your previous version is back." : "The log on the left says why." };
+    }
+    if (st) {
+      return { kind: "ready", rows: [
+        ["Firmware", st.firmware],
+        ["Mod loader", st.loader ? `v${st.loader}` : "none"],
+        ["RAVEN", st.raven ? `${st.raven}${st.ram ? " · RAM try" : ""}` : "not installed"],
+      ] };
+    }
+    if (error) return { kind: "fail", title: "Not connected", sub: "Check the cable and that the goggles are on." };
+    return { kind: "plug" };
+  });
   const stepNo = $derived(screen === "connect" ? 0 : screen === "pick" ? 1 : screen === "install" ? 2 : 3);
 </script>
 
 <div class="flasher">
+  <div class="backdrop" aria-hidden="true"></div>
+  <div class="bar">
   <div class="status">
     {#if mock}<span class="mock">Demo mode</span>{/if}
     {#if st}<span><i class="dot"></i>Goggles 3 · {st.firmware}</span>{:else}<span><i class="dot off"></i>No goggles connected</span>{/if}
@@ -138,23 +168,28 @@
       <div class="step" class:on={i === stepNo} class:done={i < stepNo}><b>{i < stepNo ? "✓" : i + 1}</b>{label}</div>
     {/each}
   </nav>
+  </div>
 
-  <div>
+  <div class="layout">
+  <div class="main">
     {#if screen === "connect"}
-      <section class="hero">
-        <img src="/raven-dark.png" alt="" />
-        <p>Analog FPV on your DJI Goggles 3.<br />Plug the goggles in with USB-C, power them on, then connect.</p>
-        {#if !usb}
-          <div class="msg warn">This browser has no WebUSB. Open this page in Chrome or Edge on a computer.</div>
-        {:else}
-          <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
-          <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
-        {/if}
-        <div class="check"><span>Goggles 3, firmware 01.00.1600</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
+      <section class="hero enter">
+        <div class="copy">
+          <p class="kicker">RAVEN Flasher</p>
+          <h1>Install RAVEN<br /><span>from your browser.</span></h1>
+          <p class="lead">Plug the goggles in with USB-C, power them on, then connect.</p>
+          {#if !usb}
+            <div class="msg warn">This browser has no WebUSB. Open this page in Chrome or Edge on a computer.</div>
+          {:else}
+            <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
+            <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
+          {/if}
+          <div class="check"><span>Goggles 3, firmware 01.00.1600</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
+        </div>
       </section>
 
     {:else if screen === "pick" && st}
-      <section class="col">
+      <section class="col enter">
         <div class="card dev">
           <div><small>Firmware</small><b>{st.firmware}</b></div>
           <div><small>Mod loader</small><b>{st.loader ? `v${st.loader}` : "none"}{st.loader && st.bootStart ? " · boot start" : ""}</b></div>
@@ -205,7 +240,7 @@
       </section>
 
     {:else if (screen === "install" || screen === "done") && run}
-      <section class="col">
+      <section class="col enter">
         {#if screen === "done"}
           <div class="result" class:bad={!run.ok}>
             <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build.title} runs from RAM` : `${run.build.title} is installed`)
@@ -240,11 +275,18 @@
     {/if}
     {#if error}<div class="msg err col">{error}</div>{/if}
   </div>
+  <aside class="side"><GoggleStatus {status} /></aside>
+  </div>
 </div>
 
 <style>
-  .flasher{padding-bottom:48px}
-  .status{display:flex;justify-content:center;gap:16px;align-items:center;margin-top:22px;color:var(--muted);font-size:14px}
+  .flasher{position:relative;padding-bottom:64px;isolation:isolate}
+  .backdrop{position:fixed;inset:0;z-index:-1;background:url(/feed.webp) center/cover;filter:blur(18px) brightness(.32) saturate(1.2);transform:scale(1.08)}
+  .backdrop:after{content:"";position:absolute;inset:0;background:radial-gradient(800px 420px at 18% 20%,rgba(237,1,1,.16),transparent 70%),linear-gradient(180deg,rgba(7,9,12,.35),rgba(7,9,12,.85))}
+  .bar{width:min(1120px,calc(100% - 32px));margin:22px auto 0;display:flex;align-items:center;gap:20px;padding:10px 12px 10px 22px;border-radius:18px;
+    background:rgba(16,20,25,.6);border:1px solid var(--line);backdrop-filter:blur(14px)}
+  .bar .steps{margin:0 0 0 auto;order:2}
+  .status{display:flex;gap:16px;align-items:center;color:var(--muted);font-size:14px}
   .mock{background:rgba(255,176,32,.15);color:var(--warn);font-weight:700;font-size:12px;letter-spacing:.06em;text-transform:uppercase;padding:4px 10px;border-radius:99px}
   .dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--lock);margin-right:8px}
   .dot.off{background:var(--faint)}
@@ -252,18 +294,22 @@
   .noloader h3{font-size:19px;color:var(--warn)}
   .noloader p{color:var(--muted);font-size:15px;line-height:1.55;margin:10px 0 18px}
   .noloader .btn{width:100%}
-  .route{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--lock);border-radius:12px;padding:14px 18px;margin-bottom:16px}
+  .route{display:flex;flex-direction:column;gap:4px;background:rgba(16,20,25,.78);backdrop-filter:blur(14px);border:1px solid var(--line);border-left:4px solid var(--lock);border-radius:12px;padding:14px 18px;margin-bottom:16px}
   .route.alone{border-left-color:var(--red)}
   .route b{font-size:16px}
   .route span{color:var(--muted);font-size:14px;line-height:1.5}
-  .steps{display:flex;justify-content:center;margin:30px 0 26px}
+  .steps{display:flex;justify-content:center;margin:30px 0 26px;padding:6px 10px}
   .step{display:flex;align-items:center;gap:10px;color:var(--faint);font-size:15px;font-weight:600}
   .step b{width:28px;height:28px;border-radius:50%;border:2px solid var(--faint);display:grid;place-items:center;font-size:13px}
-  .step.on{color:#fff}.step.on b{border-color:var(--red);background:var(--red)}
+  .step.on{color:#fff}.step.on b{border-color:var(--red);background:var(--red);box-shadow:0 0 0 5px rgba(237,1,1,.18)}
+  .step b{transition:background .3s,border-color .3s,box-shadow .3s}
   .step.done{color:var(--muted)}.step.done b{border-color:var(--lock);color:var(--lock)}
-  .step+.step:before{content:"";width:70px;height:2px;background:var(--line);margin:0 18px}
-  .col{width:min(760px,calc(100% - 32px));margin:0 auto}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:16px}
+  .step+.step:before{content:"";width:56px;height:2px;background:var(--line);margin:0 16px}
+  .step.on:before,.step.done:before{background:linear-gradient(90deg,var(--lock),var(--red))}
+  .col{width:100%;margin:0}
+  .card{background:rgba(16,20,25,.78);backdrop-filter:blur(14px);border:1px solid var(--line);border-radius:16px;overflow:hidden;margin-bottom:16px;box-shadow:0 24px 60px rgba(0,0,0,.35)}
+  .enter{animation:enter .6s cubic-bezier(.2,.8,.2,1) both}
+  @keyframes enter{from{opacity:0;transform:translateY(18px)}}
   .card h2{font-size:14px;font-weight:600;color:var(--muted);padding:18px 24px 10px;letter-spacing:.05em;text-transform:uppercase}
   .row{display:flex;align-items:center;width:100%;min-height:62px;padding:0 24px;position:relative;font-size:18px;text-align:left}
   .row+.row{border-top:1px solid var(--line)}
@@ -289,19 +335,26 @@
   .btns{display:flex;gap:14px;margin-top:20px}
   .btn{flex:1;min-height:58px;border-radius:12px;display:grid;place-items:center;font-weight:700;font-size:17px;border:1px solid var(--line);background:var(--cell);padding:8px}
   .btn:hover:not(:disabled){border-color:rgba(255,255,255,.25)}
-  .btn.red{background:var(--red);border-color:var(--red)}
+  .btn{transition:transform .2s,filter .2s,border-color .2s}
+  .btn:hover:not(:disabled){transform:translateY(-2px)}
+  .btn.red{background:var(--red);border-color:var(--red);box-shadow:0 10px 30px rgba(237,1,1,.3)}
   .btn.red:hover:not(:disabled){filter:brightness(1.1)}
   .btn small{display:block;font-weight:500;font-size:12px;color:rgba(255,255,255,.7);margin-top:2px}
-  .big{width:380px;max-width:90%;min-height:70px;margin:40px auto 0;font-size:20px}
+  .big{width:340px;max-width:100%;min-height:64px;margin-top:32px;font-size:19px;flex:none}
   .opts{display:flex;gap:26px;justify-content:center;margin-top:16px;color:var(--muted);font-size:14px}
   .opts input{accent-color:var(--red);margin-right:6px}
   .hint{color:var(--faint);font-size:13px;text-align:center;margin-top:12px;line-height:1.5}
-  .hero{text-align:center;margin-top:56px;display:flex;flex-direction:column;align-items:center}
-  .hero img{height:92px}
-  .hero p{color:var(--muted);font-size:19px;margin-top:22px;line-height:1.5}
+  .layout{width:min(1180px,calc(100% - 32px));margin:40px auto 0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:56px;align-items:start}
+  .side{position:sticky;top:96px}
+  .hero{padding-top:28px}
+  .copy{display:flex;flex-direction:column;align-items:flex-start}
+  .kicker{color:var(--red);font-weight:700;letter-spacing:.16em;text-transform:uppercase;font-size:13px}
+  .hero h1{font-size:clamp(32px,4vw,52px);line-height:1.05;letter-spacing:-.025em;font-weight:800;margin-top:14px}
+  .hero h1 span{color:#ff2a2a}
+  .lead{color:#b8c0cc;font-size:18px;margin-top:18px;line-height:1.55}
   .link{color:var(--muted);font-size:14px;margin-top:18px;text-decoration:underline;text-underline-offset:3px}
   .link.inline{margin:0;font-size:inherit}
-  .check{display:flex;flex-wrap:wrap;gap:12px 26px;justify-content:center;margin-top:46px;color:var(--muted);font-size:15px}
+  .check{display:flex;flex-direction:column;gap:10px;margin-top:36px;color:var(--muted);font-size:15px}
   .check span:before{content:"✓";color:var(--lock);margin-right:8px;font-weight:700}
   .msg{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:12px 16px;color:var(--muted);font-size:14px;margin-bottom:16px}
   .msg.warn{border-color:rgba(255,176,32,.4);color:var(--warn)}
@@ -317,6 +370,14 @@
   .result h1{font-size:28px}
   .result p{color:var(--muted);font-size:17px;margin-top:12px}
   .result.bad h1{color:#ff6b6b}
+  @media (max-width:900px){
+    .layout{grid-template-columns:minmax(0,1fr);gap:28px;margin-top:24px}
+    .side{position:static;order:-1;width:100%;max-width:520px;justify-self:center}
+    .hero{padding-top:0}
+    .bar{flex-direction:column;gap:8px;padding:12px}
+    .bar .steps{margin:0;order:0}
+  }
+  @media (prefers-reduced-motion:reduce){.enter{animation:none}}
   @media (max-width:720px){
     .steps{margin:20px 0 18px}
     .step{font-size:13px;gap:6px}
@@ -327,10 +388,9 @@
     .row .m{margin-left:0;max-width:100%;width:100%;font-size:13px}
     .btns{flex-direction:column}
     .opts{flex-direction:column;align-items:center;gap:10px}
-    .hero{margin-top:28px}
-    .hero img{height:56px;max-width:80%}
-    .hero p{font-size:16px;padding:0 16px}
-    .check{flex-direction:column;align-items:center;gap:8px;margin-top:30px}
+    .lead{font-size:16px}
+    .big{width:100%}
+    .check{gap:8px;margin-top:28px}
     .result h1{font-size:22px}
     .manage .row .m{width:auto}
   }
