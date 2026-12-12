@@ -58,6 +58,9 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 class MockGoggles implements Goggles {
   readonly mock = true;
+  constructor(noLoader = false) {
+    if (noLoader) { this.s.loader = null; this.s.dir = null; this.s.bootStart = false; this.s.mods = []; }
+  }
   private s: GogState = {
     firmware: "01.00.1600", firmwareOk: true, permissive: true, loader: "0.3.0",
     dir: "v0.3.0-d6e7c46d", ram: false, bootStart: true, bootStartPossible: true,
@@ -88,4 +91,5 @@ class MockGoggles implements Goggles {
   async close() {}
 }
 
-export const makeGoggles = (mock: boolean): Goggles => (mock ? new MockGoggles() : new RealGoggles());
+export const makeGoggles = (mock: boolean, o: { noLoader?: boolean } = {}): Goggles =>
+  (mock ? new MockGoggles(o.noLoader) : new RealGoggles());

@@ -14,7 +14,10 @@ pnpm test               # server tests
 pnpm run check          # type check
 ```
 
-- `http://localhost:8080/?mock` runs the flow with pretend goggles and builds.
+- `/` is the landing page, `/flasher` the flasher. On a phone, or in a browser without WebUSB,
+  `/flasher` says it needs Chrome or Edge on a computer.
+- `http://localhost:8080/flasher?mock` runs the flow with pretend goggles and builds;
+  `?mock=noloader` pretends the goggles have no mod loader (the flasher then refuses to install).
 - `LOCAL_BUILDS=<folder>` serves `builds.json` + `raven-*.zip` from a folder instead of GitHub.
 
 ## Server
