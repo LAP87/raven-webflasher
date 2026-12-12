@@ -34,8 +34,10 @@ No accounts, no uploads, nothing stored about visitors.
 
 - Build: `pnpm install && pnpm run build`
 - Start: `node server.mjs`
-- Variables: `GITHUB_REPO` (default `Twotoz/raven`), `GITHUB_TOKEN` (optional, read-only; raises
-  the GitHub API limit). Railway sets `PORT`.
+- Variables: `GITHUB_REPO` (default `raven-analog/raven`, where the RAVEN builds are released),
+  `GITHUB_TOKEN`: needed while that repository is private (a fine-grained token with read-only
+  access to its Contents, which covers releases); for a public repository it only raises the
+  GitHub API limit. Railway sets `PORT`.
 
 Keep one fixed domain: the browser remembers the goggles permission per domain.
 

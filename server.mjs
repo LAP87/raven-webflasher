@@ -6,7 +6,7 @@
 //
 // Each release carries pairs of assets: raven-<...>.zip and raven-<...>.json (the build's entry:
 // id, channel, title, notes, date, git, mod_version, core, firmware, size, sha256).
-// Env: PORT (8080), GITHUB_REPO (Twotoz/raven), GITHUB_TOKEN (optional, raises the rate limit),
+// Env: PORT (8080), GITHUB_REPO (raven-analog/raven), GITHUB_TOKEN (optional, raises the rate limit),
 //      LOCAL_BUILDS (a folder with builds.json + zips instead of GitHub, for development and tests),
 //      CACHE_DIR (.cache).
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8080);
-const REPO = process.env.GITHUB_REPO ?? "Twotoz/raven";
+const REPO = process.env.GITHUB_REPO ?? "raven-analog/raven";
 const TOKEN = process.env.GITHUB_TOKEN ?? "";
 const LOCAL = process.env.LOCAL_BUILDS ?? "";
 const CACHE = process.env.CACHE_DIR ?? join(here, ".cache");
