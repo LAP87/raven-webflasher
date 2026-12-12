@@ -6,8 +6,9 @@
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
-  // ?mock=noloader: pretend goggles without a mod loader
-  const gog = makeGoggles(mock, { noLoader: q.get("mock") === "noloader" });
+  // ?mock=noloader / ?mock=broken: pretend goggles without a mod loader / with a damaged one
+  const mk = q.get("mock");
+  const gog = makeGoggles(mock, mk === "noloader" || mk === "broken" ? mk : "loader");
 
   type Screen = "connect" | "pick" | "install" | "done";
   let screen = $state<Screen>("connect");
@@ -21,17 +22,19 @@
 
   // the running (or last) install
   type Phase = "download" | "upload" | "start" | "finish";
-  let run = $state<{ build: Build; target: "ram" | "vendor"; remove: boolean; phase: Phase; pct: number;
+  let run = $state<{ build: Build; target: "ram" | "vendor"; remove: boolean; route: "loader" | "standalone"; phase: Phase; pct: number;
     log: string[]; ok?: boolean; rolledBack?: boolean; error?: string } | null>(null);
   let bundles = new Map<string, Bundle>();
 
   const usb = typeof navigator !== "undefined" && "usb" in navigator;
-  const visible = $derived(builds.filter((b) => showTest || b.channel !== "test"));
+  const route = $derived(st?.mode.route === "standalone" ? "standalone" : "loader");
+  // standalone goggles only see builds that have a standalone package
+  const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && (route === "loader" || !!b.standalone)));
   const sel = $derived(builds.find((b) => b.id === selId) ?? null);
   const installedMods = $derived((st?.mods ?? []).filter((m) => m.kind === "mod").map((m) => m.id));
   const keeps = $derived(installedMods.filter((id) => id !== RAVEN_MOD));
   const blocked = $derived(!st ? "not connected"
-    : !st.loader ? "No mod loader found on these goggles"
+    : st.mode.route === "blocked" ? st.mode.reason
     : !st.firmwareOk ? `firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`
     : !st.permissive ? "SELinux stayed enforcing: reconnect, or restart the goggles and connect again"
     : "");
@@ -68,32 +71,32 @@
   const connect = () => guard("Connecting…", async () => { await gog.connect(); await refresh(); screen = "pick"; });
   const enable = () => guard("Enabling ADB…", async () => {
     await gog.enableAdb((s) => (busy = s));
-    busy = "Waiting for the goggles to come back…";
-    await new Promise((r) => setTimeout(r, 4000));
-    await gog.connect(); await refresh(); screen = "pick";
+    await refresh(); screen = "pick";
   });
 
   async function start(target: "ram" | "vendor", remove = false) {
     const b = sel;
     if (!b || !st) return;
-    // never install without a mod loader (the buttons are hidden then; this is the backstop)
-    if (!st.loader) { error = "No mod loader on these goggles: nothing was installed."; return; }
-    run = { build: b, target, remove, phase: "download", pct: 0, log: [] };
+    // the checker decides the route; a blocked one installs nothing (buttons are off then too)
+    if (st.mode.route === "blocked") { error = `${st.mode.reason} Nothing was installed.`; return; }
+    const how = st.mode.route;
+    run = { build: b, target, remove, route: how, phase: "download", pct: 0, log: [] };
     screen = "install";
     const log = (s: string) => { run!.log = [...run!.log.slice(-200), s]; };
     try {
-      let bundle = bundles.get(b.id);
+      const key = `${b.id}/${how}`;
+      let bundle = bundles.get(key);
       if (!bundle) {
-        log(`downloading ${b.id}…`);
-        bundle = await (mock ? mockLoad : loadBuild)(b, (d, t) => (run!.pct = t ? d / t : 0));
-        bundles.set(b.id, bundle);
+        log(`downloading ${b.id} (${how === "loader" ? "for the mod loader" : "standalone"})…`);
+        bundle = await (mock ? mockLoad : loadBuild)(b, how, (d, t) => (run!.pct = t ? d / t : 0));
+        bundles.set(key, bundle);
         log("sha256 and file checks ok");
       }
       run.phase = "upload"; run.pct = 0;
-      const mods = selectionFor(installedMods, !remove);
-      log(`mods: ${mods.join(", ")}`);
+      const mods = how === "loader" ? selectionFor(installedMods, !remove) : [];
+      if (how === "loader") log(`mods: ${mods.join(", ")}`);
       const r = await gog.run(bundle, {
-        target, mods, bootStart: target === "vendor" && bootStart && st.bootStartPossible, log,
+        route: how, target, mods, bootStart: target === "vendor" && bootStart && st.bootStartPossible, log,
         step: (s: Step) => {
           if (s === "start" || s === "health") { run!.phase = "start"; run!.pct = 0; }
           else if (s === "finish") run!.phase = "finish";
@@ -154,20 +157,28 @@
       <section class="col">
         <div class="card dev">
           <div><small>Firmware</small><b>{st.firmware}</b></div>
-          <div><small>Mod loader</small><b>{st.loader ? `v${st.loader}` : "not installed"}{st.bootStart ? " · boot start" : ""}</b></div>
+          <div><small>Mod loader</small><b>{st.loader ? `v${st.loader}` : "none"}{st.loader && st.bootStart ? " · boot start" : ""}</b></div>
           <div><small>RAVEN now</small><b>{st.raven ? `${st.raven}${st.ram ? " · RAM try" : ""}` : "—"}</b></div>
         </div>
-        {#if !st.loader}
+        {#if st.mode.route === "blocked"}
           <div class="card noloader">
-            <h3>No mod loader on these goggles</h3>
-            <p>RAVEN installs on top of a mod loader, and these goggles don't have one. Nothing will be installed. Install the mod loader first, then connect again.</p>
+            <h3>Nothing can be installed right now</h3>
+            <p>{st.mode.reason}</p>
             <button class="btn" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>{busy || "Check again"}</button>
           </div>
-        {:else if blocked}<div class="msg warn">{blocked}</div>{/if}
+        {:else}
+          <div class="route" class:alone={st.mode.route === "standalone"}>
+            <b>{st.mode.route === "loader" ? "Installs into your mod loader" : "Installs standalone"}</b>
+            <span>{st.mode.route === "loader"
+              ? `Mod loader ${st.mode.loaderVersion} found: RAVEN goes in as a mod, next to your other mods.`
+              : "No mod loader on these goggles: RAVEN installs on its own. Nothing else is needed."}</span>
+          </div>
+          {#if blocked}<div class="msg warn">{blocked}</div>{/if}
+        {/if}
         {#if st.ram}
           <div class="msg">A RAM try is running. A reboot ends it, or <button class="link inline" onclick={leaveRam} disabled={!!busy}>end it now</button>.</div>
         {/if}
-        {#if st.loader}
+        {#if st.mode.route !== "blocked"}
         <div class="card list">
           {#each visible as b (b.id)}
             <button class="row" class:sel={b.id === selId} onclick={() => (selId = b.id)}>
@@ -177,7 +188,7 @@
               <span class="m">{fmtDate(b.date)} · {b.notes.split("\n")[0]}</span>
             </button>
           {:else}
-            <div class="row empty">No builds published yet.</div>
+            <div class="row empty">{route === "standalone" && builds.length ? "No standalone builds published yet." : "No builds published yet."}</div>
           {/each}
         </div>
         {#if sel}<p class="notes">{#each sel.notes.split("\n") as n}<span>{n}</span>{/each}</p>{/if}
@@ -189,7 +200,7 @@
           {#if st.bootStartPossible}<label><input type="checkbox" bind:checked={bootStart} /> Start RAVEN at every boot</label>{/if}
           <label><input type="checkbox" bind:checked={showTest} /> Show test builds</label>
         </div>
-        {#if keeps.length}<p class="hint">Keeps your other mods: {keeps.join(", ")}.</p>{/if}
+        {#if route === "loader" && keeps.length}<p class="hint">Keeps your other mods: {keeps.join(", ")}.</p>{/if}
         {/if}
       </section>
 
@@ -241,6 +252,10 @@
   .noloader h3{font-size:19px;color:var(--warn)}
   .noloader p{color:var(--muted);font-size:15px;line-height:1.55;margin:10px 0 18px}
   .noloader .btn{width:100%}
+  .route{display:flex;flex-direction:column;gap:4px;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--lock);border-radius:12px;padding:14px 18px;margin-bottom:16px}
+  .route.alone{border-left-color:var(--red)}
+  .route b{font-size:16px}
+  .route span{color:var(--muted);font-size:14px;line-height:1.5}
   .steps{display:flex;justify-content:center;margin:30px 0 26px}
   .step{display:flex;align-items:center;gap:10px;color:var(--faint);font-size:15px;font-weight:600}
   .step b{width:28px;height:28px;border-radius:50%;border:2px solid var(--faint);display:grid;place-items:center;font-size:13px}

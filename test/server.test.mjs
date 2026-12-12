@@ -10,8 +10,12 @@ const dir = await mkdtemp(join(tmpdir(), "raven-builds-"));
 const zip = Buffer.from("PK fake zip for the test");
 const sha = createHash("sha256").update(zip).digest("hex");
 await writeFile(join(dir, "raven-0.3.0-abc1234.zip"), zip);
+const szip = Buffer.from("PK standalone package");
+const ssha = createHash("sha256").update(szip).digest("hex");
+await writeFile(join(dir, "raven-0.3.0-abc1234-standalone.zip"), szip);
 await writeFile(join(dir, "builds.json"), JSON.stringify({ builds: [
-  { id: "raven-0.3.0-abc1234", channel: "stable", title: "RAVEN 0.3.0", size: zip.length, sha256: sha, date: "2026-12-12" },
+  { id: "raven-0.3.0-abc1234", channel: "stable", title: "RAVEN 0.3.0", size: zip.length, sha256: sha, date: "2026-12-12",
+    standalone: { size: szip.length, sha256: ssha } },
   { id: "../etc/passwd", channel: "stable", size: 1, sha256: sha },
   { id: "raven-bad-sha", channel: "test", size: 1, sha256: "nope" },
 ] }));
@@ -32,6 +36,14 @@ test("serves a listed bundle byte for byte", async () => {
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("content-type"), "application/zip");
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), zip);
+});
+
+test("serves the standalone package of a build", async () => {
+  const j = await (await fetch(`${base}/api/builds`)).json();
+  assert.equal(j.builds[0].standalone.url, "/api/bundle/raven-0.3.0-abc1234/standalone");
+  const r = await fetch(`${base}/api/bundle/raven-0.3.0-abc1234/standalone`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()), szip);
 });
 
 test("refuses unknown and malformed ids", async () => {

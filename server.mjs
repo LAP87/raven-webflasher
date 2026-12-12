@@ -4,8 +4,9 @@
 //                          no CORS headers), cached on disk and checked against its sha256
 // No accounts, no uploads, nothing stored about visitors. Node >= 22, no dependencies.
 //
-// Each release carries pairs of assets: raven-<...>.zip and raven-<...>.json (the build's entry:
-// id, channel, title, notes, date, git, mod_version, core, firmware, size, sha256).
+// Each release carries raven-<...>.json (the build's entry: id, channel, title, notes, date, git,
+// mod_version, core, firmware, size, sha256, optional standalone {size, sha256}), raven-<...>.zip
+// (the package for the mod loader) and, when built, raven-<...>-standalone.zip.
 // Env: PORT (8080), GITHUB_REPO (raven-analog/raven), GITHUB_TOKEN (optional, raises the rate limit),
 //      LOCAL_BUILDS (a folder with builds.json + zips instead of GitHub, for development and tests),
 //      CACHE_DIR (.cache).
@@ -43,6 +44,8 @@ export function checkEntry(e, release) {
     git: s(e.git, 40), mod_version: s(e.mod_version, 40), core: s(e.core, 40),
     firmware: Array.isArray(e.firmware) ? e.firmware.map((f) => s(f, 20)) : [], size: e.size, sha256: e.sha256,
     url: `/api/bundle/${e.id}`,
+    ...(e.standalone && /^[0-9a-f]{64}$/.test(e.standalone.sha256 ?? "") && Number.isFinite(e.standalone.size)
+      ? { standalone: { size: e.standalone.size, sha256: e.standalone.sha256, url: `/api/bundle/${e.id}/standalone` } } : {}),
   };
 }
 
@@ -64,6 +67,9 @@ async function listFromGitHub() {
       if (!e || assets.has(e.id)) continue;
       builds.push(e);
       assets.set(e.id, { url: zip.url, size: zip.size, sha256: e.sha256 });
+      const sz = rel.assets.find((z) => z.name === a.name.replace(/\.json$/, "-standalone.zip"));
+      if (e.standalone && sz) assets.set(`${e.id}/standalone`, { url: sz.url, size: sz.size, sha256: e.standalone.sha256 });
+      else delete e.standalone;
     }
   }
   return { builds, assets };
@@ -77,6 +83,7 @@ async function listFromLocal() {
     if (!e) continue;
     builds.push(e);
     assets.set(e.id, { file: join(LOCAL, `${e.id}.zip`), sha256: e.sha256 });
+    if (e.standalone) assets.set(`${e.id}/standalone`, { file: join(LOCAL, `${e.id}-standalone.zip`), sha256: e.standalone.sha256 });
   }
   return { builds, assets };
 }
@@ -138,7 +145,7 @@ export const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith("/api/bundle/")) {
       const id = url.pathname.slice("/api/bundle/".length);
-      if (!ID_RE.test(id)) return send(res, 400, { error: "bad id" });
+      if (!ID_RE.test(id.replace(/\/standalone$/, ""))) return send(res, 400, { error: "bad id" });
       const path = await bundleFile(id);
       if (!path) return send(res, 404, { error: "unknown build" });
       return serveFile(res, path, { "content-type": "application/zip", "cache-control": "public, max-age=31536000, immutable" });
