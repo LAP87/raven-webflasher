@@ -30,10 +30,17 @@ pnpm run check          # type check
 
 ## Supported setups
 
-RAVEN supports exactly two setups: **fully stock** DJI Goggles 3 on firmware 01.00.1600 (this
-flasher installs RAVEN standalone) and goggles with **tinkerglass** (RAVEN as a tinkerglass mod,
-added with raven's try-out tool). Other mods, mod loaders or modified firmware are not supported;
-the flasher detects them and installs nothing.
+For now RAVEN supports **fully stock** DJI Goggles 3 on firmware 01.00.1600 only: this flasher
+installs RAVEN standalone. **tinkerglass is not supported yet**; adding RAVEN to an installed
+tinkerglass from this site is planned. Until then the flasher detects tinkerglass and asks to
+remove it first. Other mods, mod loaders or modified firmware are not supported; the flasher detects
+them and installs nothing.
+
+## Removing RAVEN
+
+Open the flasher, connect, **Remove RAVEN** (`tgd uninstall`; saved channels are kept), then
+restart the goggles once: that also returns the radio fully to stock. For one flight without
+RAVEN: exit to digital in the RAVEN menu, or hold BACK while powering on.
 
 **Don't upgrade or downgrade the DJI firmware** while RAVEN is on the goggles: RAVEN only works on
 01.00.1600. After a firmware change the runtime skips its boot start (the goggles start stock);
@@ -44,9 +51,9 @@ remove RAVEN first if the firmware must change.
 One shell round trip after connecting:
 
 - **firmware:** `ro.dji.build.version`; RAVEN's receiver is built for 01.00.1600 only;
-- **tinkerglass** (`/vendor/tinkerglass/current/bin/tgd`, installed or as a RAM try): blocked. RAVEN
-  never installs next to another mod platform (one boot hook, one UI). Remove it first, or add
-  RAVEN to tinkerglass with raven's try-out tool;
+- **tinkerglass** (`/vendor/tinkerglass/current/bin/tgd`, installed or as a RAM try): blocked, not
+  supported yet (planned). RAVEN never installs next to another mod platform (one boot hook, one
+  UI);
 - **natartos:** blocked while it runs; its files alone are inactive and left alone;
 - **any other mod:** blocked when the running stock UI preloads a library that isn't RAVEN's, a
   program runs from writable storage (`/data`, `/cache`, `/tmp`, …), or DJI's saved boot command

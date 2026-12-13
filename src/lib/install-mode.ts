@@ -1,7 +1,6 @@
-// What is on the goggles, and whether RAVEN can go on. RAVEN supports two setups: fully stock
-// goggles (this flasher installs it, with its own small runtime) and goggles with tinkerglass
-// (RAVEN as a tinkerglass mod, installed with raven's try-out tool, not here). Anything else is
-// not supported, so the flasher installs nothing next to it:
+// What is on the goggles, and whether RAVEN can go on. For now RAVEN supports fully stock goggles
+// only (this flasher installs it, with its own small runtime); adding RAVEN to tinkerglass is
+// planned. Anything else is not supported, so the flasher installs nothing next to it:
 //   standalone  stock goggles, or goggles with this flasher's RAVEN on them (install again,
 //               update, remove)
 //   blocked     tinkerglass (use the tinkerglass route), natartos running, or signs of any other
@@ -107,7 +106,7 @@ export type InstallMode =
   | { route: "standalone"; note?: string }
   | { route: "blocked"; reason: string };
 
-const NOT_SUPPORTED = " RAVEN supports fully stock goggles and goggles with tinkerglass, nothing else: remove that mod " +
+const NOT_SUPPORTED = " For now RAVEN supports fully stock goggles only: remove that mod " +
   "(or restore stock firmware), restart the goggles, then connect again.";
 const ours = (path: string) => path.startsWith(`${RAVEN.root}/`) || path.startsWith(`${RAVEN.data}/`);
 
@@ -133,9 +132,8 @@ export function classify(p: Probe): InstallMode {
     const v = p.tinkerglass.status?.version;
     const running = p.tinkerglass.status?.session?.running;
     return { route: "blocked", reason:
-      `tinkerglass${v ? ` ${v}` : ""} is on these goggles${running ? " and running" : ""}. RAVEN's web install runs without it and ` +
-      "never installs next to another mod platform: remove tinkerglass first (its app: More → Uninstall), restart the goggles, then connect again. " +
-      "To keep tinkerglass, add RAVEN to it with the try-out tool instead (github.com/raven-analog/raven, docs/TRY-ON-TINKERGLASS.md)." };
+      `tinkerglass${v ? ` ${v}` : ""} is on these goggles${running ? " and running" : ""}. tinkerglass isn't supported yet: support for adding RAVEN to tinkerglass is coming later. ` +
+      "For now: remove tinkerglass with its own app (Uninstall), restart the goggles, then connect again." };
   }
   if (p.natartos.running)
     return { route: "blocked", reason: "natartos is running on these goggles. Restart the goggles (it does not start by itself), then connect again." };

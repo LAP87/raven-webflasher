@@ -196,7 +196,7 @@
             <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
           {/if}
           <div class="check"><span>Goggles 3, stock firmware 01.00.1600</span><span>Fully stock goggles: RAVEN brings its own runtime</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
-          <div class="msg support">Supported: fully stock goggles (this page) and goggles with tinkerglass (add RAVEN with the try-out tool). Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
+          <div class="msg support">Supported for now: fully stock goggles. tinkerglass isn't supported yet (coming later): remove it first. Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
         </div>
       </section>
 
@@ -254,7 +254,7 @@
           <div class="card manage">
             <h2>On the goggles</h2>
             {#if !st.ram}<button class="row" onclick={toggleBoot} disabled={!!busy || !st.bootStartPossible}>Start at power-on: {st.bootStart ? "on" : "off"}<span class="m">{st.bootStart ? "turn off" : "turn on"} · hold BACK at power-on to skip once</span><span class="chev">›</span></button>{/if}
-            <button class="row" onclick={() => remove(false)} disabled={!!busy}>Remove RAVEN<span class="m">back to stock; your channels are kept</span><span class="chev">›</span></button>
+            <button class="row" onclick={() => remove(false)} disabled={!!busy}>Remove RAVEN<span class="m">back to stock (restart the goggles afterwards); your channels are kept</span><span class="chev">›</span></button>
           </div>
         {/if}
       </section>

@@ -302,7 +302,7 @@ class MockGoggles implements Goggles {
   constructor(kind: MockKind = "clean") {
     if (kind === "installed") Object.assign(this.s, { raven: "0.2.9", dir: "v0.2.9-1a2b3c4d", bootStart: true, running: true, lastBoot: "ok" });
     if (kind === "tinkerglass") Object.assign(this.s, { other: "tinkerglass 0.3.0", mode: { route: "blocked", reason:
-      "tinkerglass 0.3.0 is on these goggles (demo). RAVEN's web install runs without it: remove tinkerglass first, restart the goggles, then connect again." } });
+      "tinkerglass 0.3.0 is on these goggles (demo). tinkerglass isn't supported yet: support for adding RAVEN to tinkerglass is coming later. For now: remove tinkerglass with its own app (Uninstall), restart the goggles, then connect again." } });
   }
   private s: GogState = {
     firmware: "01.00.1600", firmwareOk: true, permissive: true, mode: { route: "standalone" }, other: null,

@@ -33,6 +33,7 @@ test("tinkerglass installed: blocked, with its version", () => {
   const m = run({ t: tg });
   assert.equal(m.route, "blocked");
   assert.match(m.reason, /tinkerglass 0\.3\.0/);
+  assert.match(m.reason, /coming later/);
   assert.equal(run({ t: tg, r: raven }).route, "blocked");
   assert.equal(run({ t: "garbage" }).route, "blocked");
 });
@@ -52,7 +53,7 @@ test("markers don't match each other", () => {
 
 test("any other mod blocks: a foreign preload, programs from writable storage, a foreign boot command", () => {
   const a = run({ preload: "LD_PRELOAD=/data/local/tmp/hook.so" });
-  assert.equal(a.route, "blocked"); assert.match(a.reason, /hook\.so/); assert.match(a.reason, /stock goggles and goggles with tinkerglass/);
+  assert.equal(a.route, "blocked"); assert.match(a.reason, /hook\.so/); assert.match(a.reason, /fully stock goggles only/);
   const b = run({ programs: "/data/local/tmp/fpvd\n/cache/x" });
   assert.equal(b.route, "blocked"); assert.match(b.reason, /fpvd/);
   const c = run({ bootCmd: "/data/other/start.sh; : upgrade_test" });
