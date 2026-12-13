@@ -17,6 +17,7 @@
     { q: "Can I update the DJI firmware?", a: "No: don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. RAVEN only works on 01.00.1600; after a firmware change it no longer starts (the goggles start stock). Remove RAVEN first if you must change firmware." },
     { q: "What do I need on the goggles first?", a: "Nothing. RAVEN brings its own small runtime and turns on ADB itself. If tinkerglass or another mod is installed, the flasher says so and installs nothing until it is removed." },
     { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs in its own folder, adds one entry (ANALOG in Select Aircraft), and a failed start rolls back by itself. Hold BACK while powering on to skip it for one boot." },
+    { q: "Windows: \"Unable to claim interface\"?", a: "The goggles' service interface still has the libusb-win32 driver (installed by DJI Assistant or an earlier Zadig use), and Chrome and Edge can only open WinUSB. Fix it once with Zadig (zadig.akeo.ie): Options → List All Devices, pick \"BULK Interface (Interface 4)\" (USB ID 2CA3 0020 04), choose WinUSB, click Replace Driver. Unplug the goggles, plug them in and connect again. DJI Assistant may need its own driver back later: put Interface 4 back to libusb-win32 in Zadig." },
     { q: "Can I use my phone?", a: "Not for installing: the flasher needs WebUSB on a computer (Chrome or Edge on Windows, macOS, Linux or ChromeOS)." },
     { q: "Can I fly digital again?", a: "Yes. For one flight: exit to digital from the RAVEN menu, or hold BACK while powering on to skip RAVEN for that boot. For good: remove RAVEN with the flasher (see How do I remove RAVEN?)." },
     { q: "Is it finished?", a: "It is young and under active development. Test builds are marked as such. Use it at your own risk." },
@@ -90,7 +91,7 @@
     <ul>
       <li>DJI Goggles 3, stock firmware 01.00.1600 (don't update it)</li>
       <li>No other mods (tinkerglass isn't supported yet, coming later)</li>
-      <li>A computer with Chrome or Edge</li>
+      <li>A computer with Chrome or Edge (Windows: the goggles' Interface 4 on WinUSB, see the FAQ)</li>
       <li>A USB-C cable</li>
     </ul>
   </div>

@@ -293,7 +293,9 @@
         {/if}
       </section>
     {/if}
-    {#if error}<div class="msg err col">{error}</div>{/if}
+    {#if error}<div class="msg err col">{error}
+      {#if error.includes("Interface 4")}<span>Zadig: <a href="https://zadig.akeo.ie/" target="_blank" rel="noreferrer">zadig.akeo.ie</a> · <a href="/#faq" target="_blank">more in the FAQ</a></span>{/if}
+    </div>{/if}
   </div>
   <aside class="side"><GoggleStatus {status} /></aside>
   </div>
