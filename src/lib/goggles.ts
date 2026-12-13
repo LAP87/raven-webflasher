@@ -282,6 +282,7 @@ export class RealGoggles implements Goggles {
     log(purge ? "removing RAVEN and its saved channels…" : "removing RAVEN (saved channels are kept)…");
     const r = await this.tgd(`uninstall${purge ? " --purge" : ""}`);
     log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
+    log("restart the goggles once to finish (radio fully stock, SELinux back to normal)");
   }
 
   async setBootStart(on: boolean) {

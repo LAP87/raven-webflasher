@@ -265,7 +265,7 @@
           <div class="result" class:bad={!run.ok}>
             <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
               : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
-            <p>{run.ok ? (run.remove ? "The goggles run stock digital again." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
+            <p>{run.ok ? (run.remove ? "The stock UI is running. Restart the goggles once (off and on) to finish: that also returns the radio fully to stock." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
               : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG. Don't upgrade or downgrade the DJI firmware from now on: RAVEN only works on 01.00.1600.`)
               : run.error ?? ""}</p>
           </div>
