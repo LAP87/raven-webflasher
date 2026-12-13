@@ -1,15 +1,15 @@
 <script lang="ts">
   import { compareVersions } from "../lib/version.ts";
-  import { fetchBuilds, loadBuild, selectionFor, RAVEN_MOD, type Build, type Bundle } from "../lib/builds.ts";
-  import { makeGoggles, SUPPORTED_FIRMWARE, type GogState, type Step } from "../lib/goggles.ts";
+  import { fetchBuilds, loadBuild, type Build, type Bundle } from "../lib/builds.ts";
+  import { makeGoggles, SUPPORTED_FIRMWARE, type GogState, type MockKind, type Step } from "../lib/goggles.ts";
   import { mockBuilds, mockLoad } from "../lib/mock.ts";
   import GoggleStatus, { type Status } from "../components/GoggleStatus.svelte";
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
-  // ?mock=noloader / ?mock=broken: pretend goggles without a mod loader / with a damaged one
+  // ?mock=installed / ?mock=tinkerglass: pretend goggles with RAVEN on them / with tinkerglass
   const mk = q.get("mock");
-  const gog = makeGoggles(mock, mk === "noloader" || mk === "broken" ? mk : "loader");
+  const gog = makeGoggles(mock, (mk === "installed" || mk === "tinkerglass" ? mk : "clean") as MockKind);
 
   type Screen = "connect" | "pick" | "install" | "done";
   let screen = $state<Screen>("connect");
@@ -23,17 +23,14 @@
 
   // the running (or last) install
   type Phase = "download" | "upload" | "start" | "finish";
-  let run = $state<{ build: Build; target: "ram" | "vendor"; remove: boolean; route: "loader" | "standalone"; phase: Phase; pct: number;
+  let run = $state<{ build: Build | null; target: "ram" | "vendor"; remove: boolean; phase: Phase; pct: number;
     log: string[]; ok?: boolean; rolledBack?: boolean; error?: string } | null>(null);
   let bundles = new Map<string, Bundle>();
 
   const usb = typeof navigator !== "undefined" && "usb" in navigator;
-  const route = $derived(st?.mode.route === "standalone" ? "standalone" : "loader");
-  // standalone goggles only see builds that have a standalone package
-  const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && (route === "loader" || !!b.standalone)));
+  // only builds with a standalone package (RAVEN with its own runtime) can be installed here
+  const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && !!b.standalone));
   const sel = $derived(builds.find((b) => b.id === selId) ?? null);
-  const installedMods = $derived((st?.mods ?? []).filter((m) => m.kind === "mod").map((m) => m.id));
-  const keeps = $derived(installedMods.filter((id) => id !== RAVEN_MOD));
   const blocked = $derived(!st ? "not connected"
     : st.mode.route === "blocked" ? st.mode.reason
     : !st.firmwareOk ? `firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`
@@ -52,9 +49,10 @@
     return h < 1 ? "just now" : h < 24 ? `${Math.round(h)} h ago` : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   }
   function pickDefault() {
-    const stable = builds.filter((b) => b.channel === "stable");
+    const ok = builds.filter((b) => !!b.standalone);
+    const stable = ok.filter((b) => b.channel === "stable");
     const newer = stable.find((b) => !st?.raven || compareVersions(b.mod_version, st.raven) > 0);
-    selId = (newer ?? stable[0] ?? builds[0])?.id ?? null;
+    selId = (newer ?? stable[0] ?? ok.find((b) => b.channel !== "test") ?? ok[0])?.id ?? null;
   }
 
   async function guard(label: string, f: () => Promise<void>) {
@@ -75,29 +73,25 @@
     await refresh(); screen = "pick";
   });
 
-  async function start(target: "ram" | "vendor", remove = false) {
+  async function start(target: "ram" | "vendor") {
     const b = sel;
     if (!b || !st) return;
-    // the checker decides the route; a blocked one installs nothing (buttons are off then too)
+    // the checker decides; a blocked one installs nothing (buttons are off then too)
     if (st.mode.route === "blocked") { error = `${st.mode.reason} Nothing was installed.`; return; }
-    const how = st.mode.route;
-    run = { build: b, target, remove, route: how, phase: "download", pct: 0, log: [] };
+    run = { build: b, target, remove: false, phase: "download", pct: 0, log: [] };
     screen = "install";
     const log = (s: string) => { run!.log = [...run!.log.slice(-200), s]; };
     try {
-      const key = `${b.id}/${how}`;
-      let bundle = bundles.get(key);
+      let bundle = bundles.get(b.id);
       if (!bundle) {
-        log(`downloading ${b.id} (${how === "loader" ? "for the mod loader" : "standalone"})…`);
-        bundle = await (mock ? mockLoad : loadBuild)(b, how, (d, t) => (run!.pct = t ? d / t : 0));
-        bundles.set(key, bundle);
-        log("sha256 and file checks ok");
+        log(`downloading ${b.id}…`);
+        bundle = await (mock ? mockLoad : loadBuild)(b, (d, t) => (run!.pct = t ? d / t : 0));
+        bundles.set(b.id, bundle);
+        log("sha256 ok");
       }
       run.phase = "upload"; run.pct = 0;
-      const mods = how === "loader" ? selectionFor(installedMods, !remove) : [];
-      if (how === "loader") log(`mods: ${mods.join(", ")}`);
       const r = await gog.run(bundle, {
-        route: how, target, mods, bootStart: target === "vendor" && bootStart && st.bootStartPossible, log,
+        target, bootStart: target === "vendor" && bootStart && st.bootStartPossible, log,
         step: (s: Step) => {
           if (s === "start" || s === "health") { run!.phase = "start"; run!.pct = 0; }
           else if (s === "finish") run!.phase = "finish";
@@ -114,6 +108,23 @@
     try { st = await gog.state(); } catch { /* reconnecting */ }
     screen = "done";
   }
+
+  async function remove(purge = false) {
+    if (!st) return;
+    run = { build: null, target: "vendor", remove: true, phase: "upload", pct: 0, log: [] };
+    screen = "install";
+    const log = (s: string) => { run!.log = [...run!.log.slice(-200), s]; };
+    try {
+      await gog.uninstall(purge, log);
+      run.ok = true;
+    } catch (e) {
+      run.ok = false; run.error = e instanceof Error ? e.message : String(e); log(`error: ${run.error}`);
+    }
+    try { st = await gog.state(); } catch { /* reconnecting */ }
+    screen = "done";
+  }
+
+  const toggleBoot = () => guard("Changing start at power-on…", async () => { await gog.setBootStart(!st?.bootStart); await refresh(); });
 
   const leaveRam = () => guard("Ending the RAM try…", async () => { await gog.leaveRam(); await refresh(); });
   const copyLog = () => navigator.clipboard.writeText(run?.log.join("\n") ?? "");
@@ -132,7 +143,7 @@
       const k = Math.max(0, order.indexOf(run.phase));
       return {
         kind: "work",
-        title: run.remove ? "Removing RAVEN" : `${run.target === "ram" ? "Trying" : "Installing"} ${run.build.title}`,
+        title: run.remove ? "Removing RAVEN" : `${run.target === "ram" ? "Trying" : "Installing"} ${run.build?.title ?? ""}`,
         phase: PHASES[k].label(run.target),
         pct: Math.min(1, (k + run.pct) / order.length),
       };
@@ -145,7 +156,7 @@
     if (st) {
       return { kind: "ready", rows: [
         ["Firmware", st.firmware],
-        ["Mod loader", st.loader ? `v${st.loader}` : "none"],
+        ["Other mods", st.other ?? "none"],
         ["RAVEN", st.raven ? `${st.raven}${st.ram ? " · RAM try" : ""}` : "not installed"],
       ] };
     }
@@ -184,7 +195,7 @@
             <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
             <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
           {/if}
-          <div class="check"><span>Goggles 3, firmware 01.00.1600</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
+          <div class="check"><span>Goggles 3, firmware 01.00.1600</span><span>No mod loader needed: RAVEN brings its own</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
         </div>
       </section>
 
@@ -192,8 +203,8 @@
       <section class="col enter">
         <div class="card dev">
           <div><small>Firmware</small><b>{st.firmware}</b></div>
-          <div><small>Mod loader</small><b>{st.loader ? `v${st.loader}` : "none"}{st.loader && st.bootStart ? " · boot start" : ""}</b></div>
-          <div><small>RAVEN now</small><b>{st.raven ? `${st.raven}${st.ram ? " · RAM try" : ""}` : "—"}</b></div>
+          <div><small>Other mods</small><b>{st.other ?? "none"}</b></div>
+          <div><small>RAVEN now</small><b>{st.raven ? `${st.raven}${st.ram ? " · RAM try" : st.bootStart ? " · at power-on" : ""}` : "—"}</b></div>
         </div>
         {#if st.mode.route === "blocked"}
           <div class="card noloader">
@@ -202,12 +213,13 @@
             <button class="btn" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>{busy || "Check again"}</button>
           </div>
         {:else}
-          <div class="route" class:alone={st.mode.route === "standalone"}>
-            <b>{st.mode.route === "loader" ? "Installs into your mod loader" : "Installs standalone"}</b>
-            <span>{st.mode.route === "loader"
-              ? `Mod loader ${st.mode.loaderVersion} found: RAVEN goes in as a mod, next to your other mods.`
-              : "No mod loader on these goggles: RAVEN installs on its own. Nothing else is needed."}</span>
+          <div class="route alone">
+            <b>{st.raven ? "RAVEN is on these goggles" : "Installs standalone"}</b>
+            <span>{st.raven
+              ? "Install another build over it, or manage it below. Only ANALOG is added to Select Aircraft."
+              : "RAVEN brings its own small runtime: nothing else is needed. It adds one entry to the goggles: ANALOG in Select Aircraft."}</span>
           </div>
+          {#if st.mode.note}<div class="msg">{st.mode.note}</div>{/if}
           {#if blocked}<div class="msg warn">{blocked}</div>{/if}
         {/if}
         {#if st.ram}
@@ -223,7 +235,7 @@
               <span class="m">{fmtDate(b.date)} · {b.notes.split("\n")[0]}</span>
             </button>
           {:else}
-            <div class="row empty">{route === "standalone" && builds.length ? "No standalone builds published yet." : "No builds published yet."}</div>
+            <div class="row empty">{builds.length && !builds.some((b) => b.standalone) ? "No standalone builds published yet." : "No builds published yet."}</div>
           {/each}
         </div>
         {#if sel}<p class="notes">{#each sel.notes.split("\n") as n}<span>{n}</span>{/each}</p>{/if}
@@ -235,7 +247,13 @@
           {#if st.bootStartPossible}<label><input type="checkbox" bind:checked={bootStart} /> Start RAVEN at every boot</label>{/if}
           <label><input type="checkbox" bind:checked={showTest} /> Show test builds</label>
         </div>
-        {#if route === "loader" && keeps.length}<p class="hint">Keeps your other mods: {keeps.join(", ")}.</p>{/if}
+        {/if}
+        {#if st.raven && st.mode.route !== "blocked"}
+          <div class="card manage">
+            <h2>On the goggles</h2>
+            {#if !st.ram}<button class="row" onclick={toggleBoot} disabled={!!busy || !st.bootStartPossible}>Start at power-on: {st.bootStart ? "on" : "off"}<span class="m">{st.bootStart ? "turn off" : "turn on"} · hold BACK at power-on to skip once</span><span class="chev">›</span></button>{/if}
+            <button class="row" onclick={() => remove(false)} disabled={!!busy}>Remove RAVEN<span class="m">back to stock; your channels are kept</span><span class="chev">›</span></button>
+          </div>
         {/if}
       </section>
 
@@ -243,16 +261,16 @@
       <section class="col enter">
         {#if screen === "done"}
           <div class="result" class:bad={!run.ok}>
-            <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build.title} runs from RAM` : `${run.build.title} is installed`)
+            <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
               : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
-            <p>{run.ok ? (run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
+            <p>{run.ok ? (run.remove ? "The goggles run stock digital again." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
               : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG.`)
               : run.error ?? ""}</p>
           </div>
         {/if}
         <div class="card">
-          <h2>{run.remove ? "Removing RAVEN" : `${run.target === "ram" ? "Trying" : "Installing"} ${run.build.title}`}{screen === "install" ? " — keep the goggles plugged in" : ""}</h2>
-          {#each PHASES as p}
+          <h2>{run.remove ? "Removing RAVEN" : `${run.target === "ram" ? "Trying" : "Installing"} ${run.build?.title ?? ""}`}{screen === "install" ? " — keep the goggles plugged in" : ""}</h2>
+          {#each run.remove ? [] : PHASES as p}
             {@const i = order.indexOf(p.id)}
             {@const cur = order.indexOf(run.phase)}
             <div class="st" class:ok={i < cur || (screen === "done" && run.ok)} class:run={i === cur && screen === "install"} class:wait={i > cur}>
@@ -267,7 +285,7 @@
             <h2>Next</h2>
             <button class="row" onclick={() => { screen = "pick"; }}>Back to builds<span class="chev">›</span></button>
             {#if st?.ram}<button class="row" onclick={leaveRam} disabled={!!busy}>End the RAM try now<span class="m">as a reboot would</span><span class="chev">›</span></button>{/if}
-            {#if st?.raven && !st.ram}<button class="row" onclick={() => start("vendor", true)} disabled={!!busy}>Remove RAVEN<span class="m">keeps your other mods</span><span class="chev">›</span></button>{/if}
+            {#if st?.raven}<button class="row" onclick={() => remove(false)} disabled={!!busy}>Remove RAVEN<span class="m">back to stock; your channels are kept</span><span class="chev">›</span></button>{/if}
             <button class="row" onclick={copyLog}>Copy the log<span class="chev">›</span></button>
           </div>
         {/if}

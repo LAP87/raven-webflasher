@@ -1,10 +1,15 @@
 // The goggles, as the pages see them: real (WebUSB ADB) or the mock (?mock in the URL).
-// Installing on real goggles is not wired yet.
+//
+// RAVEN installs standalone: its own small runtime (raven-analog/raven standalone/, derived from
+// tinkerglass) in /vendor/raven. The install follows tinkerglass' host/core/src/install.ts
+// (AGPL-3.0-or-later, Copyright Zuim and contributors), cut down to one mod: upload an extracted
+// version to /data/raven/stage, `tgd commit` from the upload, start the session in the stock UI's
+// domain, wait for tgd's health check, then finalize (or roll back) and arm boot start.
 import type { Bundle } from "./builds.ts";
-import { RAVEN_MOD } from "./builds.ts";
 import { GogglesAdb, type AdbOpts } from "./adb.ts";
 import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
-import { PROBE, LOADER_CTL, parseProbe, classify, type InstallMode } from "./install-mode.ts";
+import { PROBE, RAVEN, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
+import { readPackage, type Package } from "./package.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
@@ -12,21 +17,20 @@ export interface GogState {
   firmware: string;
   firmwareOk: boolean;      // RAVEN has a receiver profile for it (01.00.1600 only, for now)
   permissive: boolean;
-  loader: string | null;    // the mod loader's version on the goggles, null when none
-  mode: InstallMode;        // how RAVEN goes on: as a mod in the loader, standalone, or not now
+  mode: InstallMode;        // standalone, or blocked by another mod platform
+  other: string | null;     // the other platform found, for the status rows
+  raven: string | null;     // RAVEN's version when installed (or in RAM)
   dir: string | null;
   ram: boolean;
-  bootStart: boolean;
+  bootStart: boolean;       // armed: RAVEN starts at every normal power-on
   bootStartPossible: boolean;
-  mods: { id: string; version: string; kind: "core" | "mod" }[];
-  raven: string | null;     // RAVEN's version when installed
-  previous: string[];
+  running: boolean;         // a RAVEN session runs now
+  lastBoot: string | null;
+  lastCrash: string | null;
 }
 
 export interface RunOpts {
-  route: "loader" | "standalone";
   target: "ram" | "vendor";
-  mods: string[];
   bootStart: boolean;
   log: (s: string) => void;
   step: (s: Step) => void;
@@ -41,6 +45,8 @@ export interface Goggles {
   enableAdb(log: (s: string) => void): Promise<void>;
   state(): Promise<GogState>;
   run(bundle: Bundle, o: RunOpts): Promise<RunResult>;
+  uninstall(purge: boolean, log: (s: string) => void): Promise<void>;
+  setBootStart(on: boolean): Promise<void>;
   leaveRam(): Promise<void>;
   close(): Promise<void>;
 }
@@ -54,10 +60,25 @@ const FIRMWARE_BY_BUILD: Record<string, string> = { "10.00.67.17": "01.00.1600" 
  *  when the word reads one of these signatures (a wrong address is skipped, never written). */
 const SELINUX = { addrs: ["0x17b6648", "0x17e6888"], sigs: ["0x01000100", "0x01000000"], enforceOffset: 1 };
 
+/** tinkerglass' contract: health_check_s 35, plus the stock UI's settle time and margin. */
+const HEALTH_TIMEOUT_MS = 90_000;
+const START_GRACE_MS = 5000;
+
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const healthy = (s: TgdStatus | null) => !!s?.session?.running && /healthy=1/.test(s.session.info ?? "");
+
+function parseJson(out: string): Record<string, unknown> | null {
+  const line = out.trim().split("\n").filter((l) => l.startsWith("{")).pop();
+  if (!line) return null;
+  try { return JSON.parse(line); } catch { return null; }
+}
+
 export class RealGoggles implements Goggles {
   readonly mock = false;
   private dev?: GogglesAdb;
   private adbOpts: AdbOpts;
+  private pkgs = new Map<string, Package>();
   constructor(adbOpts: AdbOpts = {}) { this.adbOpts = adbOpts; }
 
   async connect(pick = true) {
@@ -78,6 +99,20 @@ export class RealGoggles implements Goggles {
   private need(): GogglesAdb {
     if (!this.dev) throw new Error("not connected");
     return this.dev;
+  }
+
+  /** A tgd command; its one JSON line. `bin` defaults to the installed tgd. */
+  private async tgd(args: string, bin: string = RAVEN.tgd): Promise<Record<string, unknown>> {
+    const r = await this.need().sh(`${bin} ${args} 2>&1`);
+    const j = parseJson(r.out);
+    if (!j) throw new Error(`tgd ${args.split(" ")[0]}: no answer (${r.out.trim().slice(-200) || `exit ${r.code}`})`);
+    if (j.ok !== true) throw new Error(`tgd ${args.split(" ")[0]}: ${String(j.error ?? "failed")}`);
+    return j;
+  }
+
+  private async status(): Promise<TgdStatus | null> {
+    const r = await this.need().sh(`[ -x ${RAVEN.tgd} ] && ${RAVEN.tgd} status 2>&1`);
+    return parseJson(r.out) as TgdStatus | null;
   }
 
   private async selinuxMode(): Promise<"Permissive" | "Enforcing" | "unknown"> {
@@ -109,47 +144,168 @@ export class RealGoggles implements Goggles {
     const permissive = firmwareOk ? await this.makePermissive() : (await this.selinuxMode()) === "Permissive";
     const probe = parseProbe((await dev.sh(PROBE)).out);
     const mode = classify(probe);
-    const s = probe.status;
-    const mods = s?.mods ?? [];
+    const s = probe.raven.status;
+    const installed = !!s?.installed;
     return {
       firmware, firmwareOk, permissive, mode,
-      loader: probe.loaderPresent ? (s?.version ?? "?") : null,
-      dir: s?.dir ?? null, ram: !!s?.ram, bootStart: !!s?.armed, bootStartPossible: !!s?.boot_start_installed || firmwareOk,
-      mods, raven: mods.find((m) => m.id === RAVEN_MOD)?.version ?? null, previous: s?.other_versions ?? [],
+      other: probe.tinkerglass.present ? `tinkerglass ${probe.tinkerglass.status?.version ?? ""}`.trim()
+        : probe.natartos.present ? "natartos" : null,
+      raven: installed ? s?.mods?.find((m) => m.kind === "mod")?.version ?? s?.version ?? "?" : null,
+      dir: installed ? s?.dir ?? null : null, ram: !!s?.ram, bootStart: !!s?.armed, bootStartPossible: firmwareOk,
+      running: !!s?.session?.running, lastBoot: s?.last_boot ?? null, lastCrash: s?.last_crash ?? null,
     };
   }
 
-  async run(_bundle: Bundle, o: RunOpts): Promise<RunResult> {
-    throw new Error(o.route === "loader"
-      ? "Installing into the mod loader comes with the first published RAVEN build. Connecting and checking the goggles works already."
-      : "Installing RAVEN standalone comes with the first published standalone build. Connecting and checking the goggles works already.");
+  private requirePermissive() {
+    return this.selinuxMode().then((m) => {
+      if (m !== "Permissive") throw new Error("SELinux is enforcing: reconnect the goggles (or restart them and connect again)");
+    });
+  }
+
+  private async upload(pkg: Package, o: RunOpts) {
+    const dev = this.need();
+    const dirs = new Set<string>([`${RAVEN.stage}/files`]);
+    for (const f of pkg.files) dirs.add(`${RAVEN.stage}/files/${f.path}`.replace(/\/[^/]+$/, ""));
+    // the only directories host code creates (the ADB shell has umask 000): tgd normalises the
+    // rest of the tree at commit and removes the stage afterwards
+    const m = RAVEN.treeMode;
+    const r = await dev.sh(`umask 022; { [ -d ${RAVEN.data} ] || mkdir -m ${m} ${RAVEN.data}; } && rm -rf ${RAVEN.stage} && ` +
+      `mkdir -m ${m} ${RAVEN.stage} && mkdir -p ${[...dirs].map(shq).join(" ")}`);
+    if (r.code !== 0) throw new Error(`cannot prepare ${RAVEN.stage}: ${r.out.trim().slice(-200)}`);
+    const total = pkg.files.reduce((n, f) => n + f.size, 0);
+    let done = 0;
+    for (const f of pkg.files) {
+      await dev.push(`${RAVEN.stage}/files/${f.path}`, f.data, f.mode);
+      done += f.size;
+      o.progress(done, total);
+    }
+    await dev.push(`${RAVEN.stage}/index`, new TextEncoder().encode(pkg.index), 0o644);
+    await dev.sh(`chmod 755 ${RAVEN.stageTgd}`);
+  }
+
+  /** Start the session as at boot: tgd in the stock UI's domain (`su` may runcon into it only
+   *  while permissive). init knows our service only after a boot trigger made it parse the rc. */
+  private async startSession() {
+    await this.tgd("start --detach", `runcon ${RAVEN.sessionDomain} ${RAVEN.tgd}`);
+  }
+
+  private async waitHealthy(log: (s: string) => void): Promise<TgdStatus | null> {
+    const t0 = Date.now();
+    let last: TgdStatus | null = null, seen = false, told = false;
+    while (Date.now() - t0 < HEALTH_TIMEOUT_MS) {
+      await wait(1000);
+      try { last = await this.status(); } catch (e) { log(`waiting: ${e instanceof Error ? e.message : e}`); continue; }
+      if (healthy(last)) return last;
+      if (last?.session?.running) {
+        seen = true;
+        if (!told && /ui=\d+/.test(last.session.info ?? "") && !/ui=0\b/.test(last.session.info ?? "")) {
+          told = true;
+          log("the modded UI is up; tgd checks its health 35 s after it started…");
+        }
+      } else if (seen || Date.now() - t0 >= START_GRACE_MS) return last;
+    }
+    return last;
+  }
+
+  async run(bundle: Bundle, o: RunOpts): Promise<RunResult> {
+    const { log } = o;
+    o.step("check");
+    await this.requirePermissive();
+    const st = await this.state();
+    if (st.mode.route === "blocked") throw new Error(st.mode.reason);
+    if (!st.firmwareOk) throw new Error(`firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`);
+    const ram = o.target === "ram";
+
+    o.step("prepare");
+    let pkg = this.pkgs.get(bundle.build.id);
+    if (!pkg) {
+      pkg = await readPackage(bundle.zip);
+      this.pkgs.set(bundle.build.id, pkg);
+    }
+    log(`package ${pkg.dir}: ${pkg.files.length} files checked`);
+    const before = await this.status().catch(() => null);
+    if (before?.session?.running) {
+      log("stopping the running RAVEN session…");
+      await this.tgd("stop");
+    }
+
+    o.step("upload");
+    log(`uploading ${pkg.files.length} files…`);
+    await this.upload(pkg, o);
+
+    o.step("commit");
+    log(ram ? "installing into RAM…" : "installing (atomic swap, /vendor read-only afterwards)…");
+    const commit = await this.tgd(`commit ${RAVEN.stage}${ram ? " --ram" : ""}`, RAVEN.stageTgd);
+    const previous = typeof commit.previous === "string" ? commit.previous : null;
+    await this.need().sh(`${RAVEN.tgd} journal ${shq(`${ram ? "RAM install" : "install"} ${pkg.dir} by the web flasher`)} >/dev/null 2>&1`);
+
+    o.step("start");
+    log("starting RAVEN…");
+    await this.startSession();
+
+    o.step("health");
+    const after = await this.waitHealthy(log);
+
+    o.step("finish");
+    if (healthy(after)) {
+      if (previous && !ram) { await this.tgd("finalize"); log(`removed the previous version ${previous}`); }
+      if (!ram) {
+        try {
+          await this.tgd(o.bootStart ? "arm" : "disarm");
+          log(o.bootStart ? "start at power-on: on" : "start at power-on: off");
+        } catch (e) { log(`start at power-on unchanged: ${e instanceof Error ? e.message : e}`); }
+      }
+      log(`${pkg.dir} is running and healthy`);
+      return { ok: true, rolledBack: false, dir: pkg.dir };
+    }
+    const crash = after?.last_crash ? ` (${after.last_crash})` : "";
+    const error = `RAVEN did not become healthy${crash}`;
+    log(error);
+    let rolledBack = false;
+    if (previous && !ram) {
+      log(`rolling back to ${previous}…`);
+      try {
+        await this.tgd("stop").catch(() => {});
+        await this.tgd("rollback");
+        rolledBack = true;
+        await this.startSession().catch(() => {});
+      } catch (e) { log(`rollback failed: ${e instanceof Error ? e.message : e}`); }
+    } else {
+      await this.tgd("stop").catch(() => {});
+    }
+    return { ok: false, rolledBack, error };
+  }
+
+  async uninstall(purge: boolean, log: (s: string) => void) {
+    await this.requirePermissive();
+    if (!(await this.status())) { log("RAVEN is not installed"); return; }
+    log(purge ? "removing RAVEN and its saved channels…" : "removing RAVEN (saved channels are kept)…");
+    const r = await this.tgd(`uninstall${purge ? " --purge" : ""}`);
+    log(`removed${r.ram ? " (including the RAM try)" : ""}; the stock UI is running`);
+  }
+
+  async setBootStart(on: boolean) {
+    await this.requirePermissive();
+    await this.tgd(on ? "arm" : "disarm");
   }
 
   async leaveRam() {
-    const r = await this.need().sh(`${LOADER_CTL} leave-ram 2>&1`);
-    if (!/"ok":\s*true/.test(r.out)) throw new Error(`Could not end the RAM try: ${r.out.trim().slice(-200)}`);
+    await this.tgd("leave-ram");
   }
 
   async close() { await this.dev?.close(); this.dev = undefined; }
 }
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 class MockGoggles implements Goggles {
   readonly mock = true;
-  constructor(kind: MockKind = "loader") {
-    if (kind === "noloader") { this.s.loader = null; this.s.mode = { route: "standalone" }; this.s.dir = null; this.s.bootStart = false; this.s.mods = []; }
-    if (kind === "broken") this.s.mode = { route: "blocked", reason: "The mod loader's install is damaged (demo). Repair or reinstall the mod loader first." };
+  constructor(kind: MockKind = "clean") {
+    if (kind === "installed") Object.assign(this.s, { raven: "0.2.9", dir: "v0.2.9-1a2b3c4d", bootStart: true, running: true, lastBoot: "ok" });
+    if (kind === "tinkerglass") Object.assign(this.s, { other: "tinkerglass 0.3.0", mode: { route: "blocked", reason:
+      "tinkerglass 0.3.0 is on these goggles (demo). RAVEN's web install runs without it: remove tinkerglass first, restart the goggles, then connect again." } });
   }
   private s: GogState = {
-    firmware: "01.00.1600", firmwareOk: true, permissive: true, loader: "0.3.0", mode: { route: "loader", loaderVersion: "0.3.0" },
-    dir: "v0.3.0-d6e7c46d", ram: false, bootStart: true, bootStartPossible: true,
-    mods: [
-      { id: "core.display", version: "0.3.0", kind: "core" }, { id: "core.menu", version: "0.3.0", kind: "core" },
-      { id: "background", version: "0.3.0", kind: "mod" }, { id: "sounds", version: "0.3.0", kind: "mod" },
-      { id: "pcdisplay", version: "0.3.0", kind: "mod" },
-    ],
-    raven: null, previous: [],
+    firmware: "01.00.1600", firmwareOk: true, permissive: true, mode: { route: "standalone" }, other: null,
+    raven: null, dir: null, ram: false, bootStart: false, bootStartPossible: true, running: false, lastBoot: null, lastCrash: null,
   };
   async connect() { await wait(400); }
   async enableAdb(log: (s: string) => void) { log("ADB is already enabled"); }
@@ -162,15 +318,19 @@ class MockGoggles implements Goggles {
       else await wait(st === "health" ? 1800 : 400);
     }
     const dir = `v${bundle.build.mod_version}-mock1234`;
-    if (o.target === "vendor") { this.s.previous = [this.s.dir!]; this.s.dir = dir; this.s.bootStart = o.bootStart; }
-    this.s.ram = o.target === "ram";
-    this.s.raven = o.mods.includes(RAVEN_MOD) ? bundle.build.mod_version : null;
+    Object.assign(this.s, { raven: bundle.build.mod_version, dir, ram: o.target === "ram", running: true });
+    if (o.target === "vendor") this.s.bootStart = o.bootStart;
     return { ok: true, rolledBack: false, dir };
   }
-  async leaveRam() { await wait(300); this.s.ram = false; }
+  async uninstall(_purge: boolean, log: (s: string) => void) {
+    await wait(600); log("removed; the stock UI is running");
+    Object.assign(this.s, { raven: null, dir: null, ram: false, bootStart: false, running: false });
+  }
+  async setBootStart(on: boolean) { await wait(200); this.s.bootStart = on; }
+  async leaveRam() { await wait(300); Object.assign(this.s, { ram: false, raven: null, dir: null, running: false }); }
   async close() {}
 }
 
-export type MockKind = "loader" | "noloader" | "broken";
-export const makeGoggles = (mock: boolean, kind: MockKind = "loader"): Goggles =>
+export type MockKind = "clean" | "installed" | "tinkerglass";
+export const makeGoggles = (mock: boolean, kind: MockKind = "clean"): Goggles =>
   (mock ? new MockGoggles(kind) : new RealGoggles());

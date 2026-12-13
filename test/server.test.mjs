@@ -1,4 +1,4 @@
-// Server checks: the build list from a local folder, the bundle route, and refusals.
+// Server checks: the build list from a local folder, the package route, and refusals.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
@@ -7,17 +7,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const dir = await mkdtemp(join(tmpdir(), "raven-builds-"));
-const zip = Buffer.from("PK fake zip for the test");
-const sha = createHash("sha256").update(zip).digest("hex");
-await writeFile(join(dir, "raven-0.3.0-abc1234.zip"), zip);
+const sha = "a".repeat(64);
 const szip = Buffer.from("PK standalone package");
 const ssha = createHash("sha256").update(szip).digest("hex");
 await writeFile(join(dir, "raven-0.3.0-abc1234-standalone.zip"), szip);
 await writeFile(join(dir, "builds.json"), JSON.stringify({ builds: [
-  { id: "raven-0.3.0-abc1234", channel: "stable", title: "RAVEN 0.3.0", size: zip.length, sha256: sha, date: "2026-12-12",
+  { id: "raven-0.3.0-abc1234", channel: "stable", title: "RAVEN 0.3.0", date: "2026-12-12",
     standalone: { size: szip.length, sha256: ssha } },
-  { id: "../etc/passwd", channel: "stable", size: 1, sha256: sha },
-  { id: "raven-bad-sha", channel: "test", size: 1, sha256: "nope" },
+  { id: "../etc/passwd", channel: "stable", standalone: { size: 1, sha256: sha } },
+  { id: "raven-bad-sha", channel: "test", standalone: { size: 1, sha256: "nope" } },
+  { id: "raven-loader-only", channel: "stable", size: 1, sha256: sha },
 ] }));
 process.env.LOCAL_BUILDS = dir;
 const { server, checkEntry } = await import("../server.mjs");
@@ -28,14 +27,7 @@ test("lists only valid builds", async () => {
   const j = await (await fetch(`${base}/api/builds`)).json();
   assert.equal(j.schema, 1);
   assert.deepEqual(j.builds.map((b) => b.id), ["raven-0.3.0-abc1234"]);
-  assert.equal(j.builds[0].url, "/api/bundle/raven-0.3.0-abc1234");
-});
-
-test("serves a listed bundle byte for byte", async () => {
-  const r = await fetch(`${base}/api/bundle/raven-0.3.0-abc1234`);
-  assert.equal(r.status, 200);
-  assert.equal(r.headers.get("content-type"), "application/zip");
-  assert.deepEqual(Buffer.from(await r.arrayBuffer()), zip);
+  assert.equal(j.builds[0].url, undefined);
 });
 
 test("serves the standalone package of a build", async () => {
@@ -43,17 +35,19 @@ test("serves the standalone package of a build", async () => {
   assert.equal(j.builds[0].standalone.url, "/api/bundle/raven-0.3.0-abc1234/standalone");
   const r = await fetch(`${base}/api/bundle/raven-0.3.0-abc1234/standalone`);
   assert.equal(r.status, 200);
+  assert.equal(r.headers.get("content-type"), "application/zip");
   assert.deepEqual(Buffer.from(await r.arrayBuffer()), szip);
 });
 
 test("refuses unknown and malformed ids", async () => {
-  assert.equal((await fetch(`${base}/api/bundle/raven-nothere`)).status, 404);
+  assert.equal((await fetch(`${base}/api/bundle/raven-nothere/standalone`)).status, 404);
+  assert.equal((await fetch(`${base}/api/bundle/raven-0.3.0-abc1234`)).status, 400);
   assert.equal((await fetch(`${base}/api/bundle/..%2Fserver.mjs`)).status, 400);
   assert.equal((await fetch(`${base}/api/builds`, { method: "POST" })).status, 405);
 });
 
 test("channel falls back to the release kind", () => {
-  const e = { id: "raven-x", size: 1, sha256: "a".repeat(64) };
+  const e = { id: "raven-x", standalone: { size: 1, sha256: "a".repeat(64) } };
   assert.equal(checkEntry(e, { prerelease: true }).channel, "test");
   assert.equal(checkEntry(e, { tag_name: "v0.3.0" }).channel, "stable");
   assert.equal(checkEntry(e, { tag_name: "latest" }).channel, "latest");

@@ -3,9 +3,14 @@
 Web page for DJI Goggles 3: pick a RAVEN build, try it in RAM, install it so it starts at every
 boot, update to a newer one. Runs in Chrome or Edge over WebUSB, nothing to install on the PC.
 
-Status: connecting works on real goggles (ADB over WebUSB, ADB enable over the goggles' USB
-service lane, firmware and mod loader check). Installing on real goggles comes with the first
-published RAVEN build; until then `/flasher?mock` runs the whole flow with pretend goggles.
+RAVEN installs **standalone**: with its own small runtime (raven-analog/raven `standalone/`,
+derived from tinkerglass), no mod loader needed. The only change in the goggles' menus is ANALOG in
+Select Aircraft. The page does ADB enable (DUML), detection, install (RAM try or permanent),
+start at power-on, update and uninstall.
+
+Status: connecting and checking work on real goggles. The standalone install is host-tested (the
+package is read and verified, the server lists real release entries) but **not yet verified on
+real goggles**.
 
 Close any `adb` server on the PC first (`adb kill-server`): it holds the goggles' ADB interface.
 
@@ -20,18 +25,31 @@ pnpm run check          # type check
 - `/` is the landing page, `/flasher` the flasher. On a phone, or in a browser without WebUSB,
   `/flasher` says it needs Chrome or Edge on a computer.
 - `http://localhost:8080/flasher?mock` runs the flow with pretend goggles and builds;
-  `?mock=noloader` pretends the goggles have no mod loader (standalone route), `?mock=broken` a
-  damaged one (nothing can be installed).
+  `?mock=installed` pretends RAVEN is on them already, `?mock=tinkerglass` that tinkerglass is
+  (nothing can be installed).
 
-## Install route
+## Detection (`src/lib/install-mode.ts`)
 
-After connecting, one check (`src/lib/install-mode.ts`) decides how RAVEN goes on:
+One shell round trip after connecting:
 
-- **mod loader found and healthy:** RAVEN installs as a mod in it, next to the other mods;
-- **no mod loader:** RAVEN installs standalone (its own package of the same build);
-- **blocked:** a loader that doesn't answer or is damaged, or a standalone RAVEN test session still
-  in RAM: nothing is installed until that is sorted out.
-- `LOCAL_BUILDS=<folder>` serves `builds.json` + `raven-*.zip` from a folder instead of GitHub.
+- **firmware:** `ro.dji.build.version`; RAVEN's receiver is built for 01.00.1600 only;
+- **tinkerglass** (`/vendor/tinkerglass/current/bin/tgd`, installed or as a RAM try): blocked. RAVEN
+  never installs next to another mod platform (one boot hook, one UI). Remove it first, or add
+  RAVEN to tinkerglass with raven's try-out tool;
+- **natartos:** blocked while it runs; its files alone are inactive and left alone;
+- **RAVEN** (`/vendor/raven/current/bin/tgd status`): version, RAM try, start at power-on.
+
+## Install (`src/lib/goggles.ts`, `src/lib/package.ts`)
+
+The package is `index` + `files/<path>` (read and checked file by file in the browser), uploaded to
+`/data/raven/stage`; the uploaded `tgd commit` writes it to `/vendor/raven` (or a RAM tmpfs) with an
+atomic swap; the session starts in the stock UI's domain; after tgd's health check (35 s) the
+previous version goes (`finalize`), or comes back (`rollback`); then start at power-on is armed or
+not. Remove is `tgd uninstall` (saved channels are kept). The flow follows tinkerglass'
+`host/core/src/install.ts` (AGPL-3.0-or-later).
+
+- `LOCAL_BUILDS=<folder>` serves `builds.json` + `raven-*-standalone.zip` from a folder instead of
+  GitHub.
 
 ## Server
 
@@ -39,10 +57,10 @@ After connecting, one check (`src/lib/install-mode.ts`) decides how RAVEN goes o
 
 - `GET /api/builds`: the build list, read from the GitHub Releases of `GITHUB_REPO`. Each release
   carries `raven-<...>.json` (id, channel, title, notes, date, git, mod_version, core, firmware,
-  size, sha256, optional `standalone: {size, sha256}`), `raven-<...>.zip` (the package for the mod
-  loader) and, when built, `raven-<...>-standalone.zip`.
-- `GET /api/bundle/<id>` (and `/api/bundle/<id>/standalone`): that build's zip from our own origin (GitHub's downloads can't be
-  fetched by a web page), cached and checked against its sha256. The page checks it again.
+  `standalone: {size, sha256}`) and `raven-<...>-standalone.zip`; raven's `release.yml` attaches
+  both when a release is published. A pre-release is the test channel, a `v*` tag stable.
+- `GET /api/bundle/<id>/standalone`: that build's package from our own origin (GitHub's downloads
+  can't be fetched by a web page), cached and checked against its sha256. The page checks it again.
 - `GET /healthz`.
 
 No accounts, no uploads, nothing stored about visitors.

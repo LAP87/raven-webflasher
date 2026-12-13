@@ -1,29 +1,50 @@
-// The install-mode checker: loader vs standalone vs blocked, from the goggles' answers.
+// The install-mode checker: standalone vs blocked, from the goggles' answers to PROBE.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseProbe, classify } from "../src/lib/install-mode.ts";
 
-const ok = '{"ok":true,"installed":true,"version":"0.3.0","dir":"v0.3.0-d6e7c46d","mods":[],"tree":null,"ram":false}';
-const run = (out) => classify(parseProbe(out));
+const raven = '{"ok":true,"installed":true,"version":"0.1.00","dir":"v0.1.00-1805ada0","mods":[],"tree":null,"ram":false,"session":{"running":true,"info":"mode=boot","health":null}}';
+const tg = '{"ok":true,"installed":true,"version":"0.3.0","session":{"running":false,"info":null,"health":null}}';
+const out = ({ r = null, t = null, natDir = false, natRun = false } = {}) =>
+  `${r === null ? "@@RAVEN_OFF" : `@@RAVEN_ON\n${r}`}\n${t === null ? "@@TG_OFF" : `@@TG_ON\n${t}`}\n` +
+  `${natDir ? "@@NAT_DIR\n" : ""}${natRun ? "@@NAT_RUNNING\n" : ""}@@END\n`;
+const run = (o) => classify(parseProbe(out(o)));
 
-test("a healthy loader: install as a mod", () => {
-  assert.deepEqual(run(`@@LOADER\n${ok}\n@@STAGE\n`), { route: "loader", loaderVersion: "0.3.0" });
+test("clean goggles: standalone", () => {
+  assert.deepEqual(run(), { route: "standalone" });
 });
 
-test("no loader: standalone", () => {
-  assert.deepEqual(run("@@NO_LOADER\n@@STAGE\n"), { route: "standalone" });
+test("RAVEN already there: standalone (install again, update, remove)", () => {
+  assert.deepEqual(run({ r: raven }), { route: "standalone" });
+  const p = parseProbe(out({ r: raven }));
+  assert.equal(p.raven.status.version, "0.1.00");
+  assert.equal(p.tinkerglass.present, false);
 });
 
-test("a loader that doesn't answer, or a damaged one: blocked", () => {
-  assert.equal(run("@@LOADER\nSegmentation fault\n@@STAGE\n").route, "blocked");
-  assert.equal(run('@@LOADER\n{"ok":true,"installed":true,"index_error":"sdk 2"}\n@@STAGE\n').route, "blocked");
-  assert.equal(run('@@LOADER\n{"ok":true,"installed":true,"tree":"missing lib/loader.so"}\n@@STAGE\n').route, "blocked");
-  assert.equal(run('@@LOADER\n{"ok":true,"installed":false}\n@@STAGE\n').route, "blocked");
+test("a RAVEN install that doesn't answer or is damaged: standalone with a note (installing repairs it)", () => {
+  const a = run({ r: "Segmentation fault" });
+  assert.equal(a.route, "standalone"); assert.match(a.note, /did not answer/);
+  const b = run({ r: '{"ok":true,"installed":false,"index_error":"sdk 2"}' });
+  assert.equal(b.route, "standalone"); assert.match(b.note, /damaged/);
 });
 
-test("a standalone test session in RAM blocks both routes", () => {
-  assert.equal(run("@@NO_LOADER\n@@STAGE\n3f9a21c0\n").route, "blocked");
-  assert.equal(run(`@@LOADER\n${ok}\n@@STAGE\n3f9a21c0deadbeef\n`).route, "blocked");
-  // stray names in the stage folder are not sessions
-  assert.equal(run("@@NO_LOADER\n@@STAGE\nlost+found\n").route, "standalone");
+test("tinkerglass installed: blocked, with its version", () => {
+  const m = run({ t: tg });
+  assert.equal(m.route, "blocked");
+  assert.match(m.reason, /tinkerglass 0\.3\.0/);
+  assert.equal(run({ t: tg, r: raven }).route, "blocked");
+  assert.equal(run({ t: "garbage" }).route, "blocked");
+});
+
+test("natartos: blocked only while it runs; its files alone are a note", () => {
+  assert.equal(run({ natDir: true, natRun: true }).route, "blocked");
+  const m = run({ natDir: true });
+  assert.equal(m.route, "standalone"); assert.match(m.note, /natartos/);
+});
+
+test("markers don't match each other", () => {
+  const p = parseProbe(out());
+  assert.equal(p.raven.present, false);
+  assert.equal(p.tinkerglass.present, false);
+  assert.equal(p.natartos.present, false);
 });

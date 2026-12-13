@@ -12,8 +12,8 @@
   ];
   const faq = [
     { q: "Which goggles and firmware?", a: "DJI Goggles 3 on firmware 01.00.1600. The flasher checks the firmware before it installs anything." },
-    { q: "What do I need on the goggles first?", a: "A mod loader has to be installed already. The flasher checks for it and won't install RAVEN without it." },
-    { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs next to the mod loader, and a failed start rolls back by itself." },
+    { q: "What do I need on the goggles first?", a: "Nothing. RAVEN brings its own small runtime and turns on ADB itself. If another mod platform (tinkerglass) is installed, the flasher says so and installs nothing until it is removed." },
+    { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs in its own folder, adds one entry (ANALOG in Select Aircraft), and a failed start rolls back by itself. Hold BACK while powering on to skip it for one boot." },
     { q: "Can I use my phone?", a: "Not for installing: the flasher needs WebUSB on a computer (Chrome or Edge on Windows, macOS, Linux or ChromeOS)." },
     { q: "Can I fly digital again?", a: "Yes. Exit to digital from the RAVEN menu, or remove RAVEN from the flasher." },
     { q: "Is it finished?", a: "It is young and under active development. Test builds are marked as such. Use it at your own risk." },
@@ -86,7 +86,6 @@
     <h3>You need</h3>
     <ul>
       <li>DJI Goggles 3, firmware 01.00.1600</li>
-      <li>A mod loader on the goggles</li>
       <li>A computer with Chrome or Edge</li>
       <li>A USB-C cable</li>
     </ul>

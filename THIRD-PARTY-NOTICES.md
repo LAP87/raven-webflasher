@@ -33,3 +33,17 @@ SOFTWARE.
 The interface pictures in `public/screens/` are drawn over a photo by michasager on Pixabay,
 free for use under the Pixabay Content License (https://pixabay.com/service/license-summary/).
 The menus are rendered with RAVEN's own UI code (raven-analog/raven, `docs/readme/render.py`).
+
+## tinkerglass (install flow and the runtime it installs)
+
+The standalone install (`src/lib/goggles.ts`: stage upload, `tgd commit`, the session start in the
+stock UI's domain, the health check, finalize and rollback, start at power-on; the detection in
+`src/lib/install-mode.ts`) follows tinkerglass' `host/core/src/install.ts`, `tgd.ts`, `session.ts`
+and `legacy.ts` (https://github.com/tinkerglass-org/tinkerglass, commit 8c953eb), and the package
+it installs carries RAVEN's cut-down copy of tinkerglass' runtime (raven-analog/raven
+`standalone/`, with its full notice in `standalone/NOTICE`).
+
+tinkerglass — mod platform for DJI Goggles 3, Copyright (c) 2026 Zuim, AGPL-3.0-or-later. It is
+based on toolya — https://toolya.dev (Copyright (c) 2026 grom-labs) and natartos (Copyright (c)
+2026 grom-labs), whose section 7(b) terms ask to preserve the attribution
+"toolya — https://toolya.dev"; the page footer carries it. Not endorsed by the tinkerglass project.

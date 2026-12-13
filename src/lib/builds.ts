@@ -1,5 +1,5 @@
 // Builds the flasher offers: listed by our server (/api/builds, from GitHub Releases),
-// downloaded through it (/api/bundle/<id>) and checked here against the listed sha256.
+// downloaded through it (/api/bundle/<id>/standalone) and checked here against the listed sha256.
 export type Channel = "stable" | "latest" | "test";
 
 export interface Build {
@@ -10,19 +10,14 @@ export interface Build {
   date: string;          // ISO
   git: string;
   mod_version: string;   // RAVEN's version
-  core: string;          // the core the build was made with
+  core: string;          // the runtime the build was made with
   firmware: string[];
-  size: number;
-  sha256: string;
-  url: string;           // same origin: /api/bundle/<id>  (the package for the mod loader)
-  /** the standalone package of the same build (for goggles without a mod loader), if built */
+  /** the standalone package (RAVEN with its own runtime), the one this flasher installs */
   standalone?: { size: number; sha256: string; url: string };
 }
 
 /** A downloaded, checked build. */
 export interface Bundle { build: Build; zip: Uint8Array }
-
-export const RAVEN_MOD = "twotoz_analog";
 
 export async function fetchBuilds(): Promise<Build[]> {
   const r = await fetch("/api/builds");
@@ -37,9 +32,9 @@ export async function sha256Hex(data: Uint8Array): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Download a build's package for the route (mod loader or standalone), checked against its sha256. */
-export async function loadBuild(b: Build, route: "loader" | "standalone", progress: (done: number, total: number) => void): Promise<Bundle> {
-  const pkg = route === "loader" ? b : b.standalone;
+/** Download a build's standalone package, checked against its sha256. */
+export async function loadBuild(b: Build, progress: (done: number, total: number) => void): Promise<Bundle> {
+  const pkg = b.standalone;
   if (!pkg) throw new Error(`${b.title} has no standalone package`);
   const r = await fetch(pkg.url);
   if (!r.ok || !r.body) throw new Error(`download ${b.id}: HTTP ${r.status}`);
@@ -60,11 +55,4 @@ export async function loadBuild(b: Build, route: "loader" | "standalone", progre
   const sum = await sha256Hex(zip);
   if (sum !== pkg.sha256) throw new Error(`download ${b.id}: sha256 ${sum.slice(0, 12)}… does not match the list (${pkg.sha256.slice(0, 12)}…)`);
   return { build: b, zip };
-}
-
-/** The mods to install: what the goggles have now, plus (or minus) RAVEN. */
-export function selectionFor(installed: string[], withRaven = true): string[] {
-  const out = installed.filter((id) => id !== RAVEN_MOD && !id.startsWith("core."));
-  if (withRaven) out.push(RAVEN_MOD);
-  return out;
 }

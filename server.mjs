@@ -1,12 +1,12 @@
 // RAVEN Flasher server (Railway): serves the page and passes builds through from GitHub.
 //   GET /api/builds        the build list (schema 1), from the GitHub Releases of GITHUB_REPO
-//   GET /api/bundle/<id>   that build's bundle zip, from our own origin (GitHub's downloads send
-//                          no CORS headers), cached on disk and checked against its sha256
+//   GET /api/bundle/<id>/standalone   that build's standalone package, from our own origin (GitHub's
+//                          downloads send no CORS headers), cached on disk and checked against its sha256
 // No accounts, no uploads, nothing stored about visitors. Node >= 22, no dependencies.
 //
 // Each release carries raven-<...>.json (the build's entry: id, channel, title, notes, date, git,
-// mod_version, core, firmware, size, sha256, optional standalone {size, sha256}), raven-<...>.zip
-// (the package for the mod loader) and, when built, raven-<...>-standalone.zip.
+// mod_version, core, firmware, standalone {size, sha256}) and raven-<...>-standalone.zip (RAVEN with
+// its own runtime: what the flasher installs). raven-analog/raven's release.yml attaches both.
 // Env: PORT (8080), GITHUB_REPO (raven-analog/raven), GITHUB_TOKEN (optional, raises the rate limit),
 //      LOCAL_BUILDS (a folder with builds.json + zips instead of GitHub, for development and tests),
 //      CACHE_DIR (.cache).
@@ -32,20 +32,20 @@ const CHANNELS = new Set(["stable", "latest", "test"]);
 const gh = (url, accept = "application/vnd.github+json") =>
   fetch(url, { headers: { accept, "user-agent": "raven-flasher", ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}) } });
 
-/** A build entry from a release's .json asset, checked; null when it doesn't qualify. */
+/** A build entry from a release's .json asset, checked; null when it doesn't qualify (it needs a
+ *  standalone package: that is what the flasher installs). */
 export function checkEntry(e, release) {
   if (!e || typeof e !== "object" || !ID_RE.test(e.id ?? "")) return null;
-  if (!/^[0-9a-f]{64}$/.test(e.sha256 ?? "") || !Number.isFinite(e.size)) return null;
+  const sa = e.standalone;
+  if (!sa || !/^[0-9a-f]{64}$/.test(sa.sha256 ?? "") || !Number.isFinite(sa.size)) return null;
   const channel = CHANNELS.has(e.channel) ? e.channel
     : release?.prerelease ? "test" : /^v\d/.test(release?.tag_name ?? "") ? "stable" : "latest";
   const s = (v, n = 200) => String(v ?? "").slice(0, n);
   return {
     id: e.id, channel, title: s(e.title || e.id, 80), notes: s(e.notes, 2000), date: s(e.date || release?.published_at, 40),
     git: s(e.git, 40), mod_version: s(e.mod_version, 40), core: s(e.core, 40),
-    firmware: Array.isArray(e.firmware) ? e.firmware.map((f) => s(f, 20)) : [], size: e.size, sha256: e.sha256,
-    url: `/api/bundle/${e.id}`,
-    ...(e.standalone && /^[0-9a-f]{64}$/.test(e.standalone.sha256 ?? "") && Number.isFinite(e.standalone.size)
-      ? { standalone: { size: e.standalone.size, sha256: e.standalone.sha256, url: `/api/bundle/${e.id}/standalone` } } : {}),
+    firmware: Array.isArray(e.firmware) ? e.firmware.map((f) => s(f, 20)) : [],
+    standalone: { size: sa.size, sha256: sa.sha256, url: `/api/bundle/${e.id}/standalone` },
   };
 }
 
@@ -59,17 +59,14 @@ async function listFromGitHub() {
     if (rel.draft) continue;
     for (const a of rel.assets ?? []) {
       if (!a.name.startsWith("raven-") || !a.name.endsWith(".json")) continue;
-      const zip = rel.assets.find((z) => z.name === a.name.replace(/\.json$/, ".zip"));
-      if (!zip) continue;
+      const pkg = rel.assets.find((z) => z.name === a.name.replace(/\.json$/, "-standalone.zip"));
+      if (!pkg) continue;
       const jr = await gh(a.url, "application/octet-stream");
       if (!jr.ok) continue;
       const e = checkEntry(await jr.json().catch(() => null), rel);
-      if (!e || assets.has(e.id)) continue;
+      if (!e || assets.has(`${e.id}/standalone`)) continue;
       builds.push(e);
-      assets.set(e.id, { url: zip.url, size: zip.size, sha256: e.sha256 });
-      const sz = rel.assets.find((z) => z.name === a.name.replace(/\.json$/, "-standalone.zip"));
-      if (e.standalone && sz) assets.set(`${e.id}/standalone`, { url: sz.url, size: sz.size, sha256: e.standalone.sha256 });
-      else delete e.standalone;
+      assets.set(`${e.id}/standalone`, { url: pkg.url, size: pkg.size, sha256: e.standalone.sha256 });
     }
   }
   return { builds, assets };
@@ -82,8 +79,7 @@ async function listFromLocal() {
     const e = checkEntry(raw, null);
     if (!e) continue;
     builds.push(e);
-    assets.set(e.id, { file: join(LOCAL, `${e.id}.zip`), sha256: e.sha256 });
-    if (e.standalone) assets.set(`${e.id}/standalone`, { file: join(LOCAL, `${e.id}-standalone.zip`), sha256: e.standalone.sha256 });
+    assets.set(`${e.id}/standalone`, { file: join(LOCAL, `${e.id}-standalone.zip`), sha256: e.standalone.sha256 });
   }
   return { builds, assets };
 }
@@ -145,7 +141,7 @@ export const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith("/api/bundle/")) {
       const id = url.pathname.slice("/api/bundle/".length);
-      if (!ID_RE.test(id.replace(/\/standalone$/, ""))) return send(res, 400, { error: "bad id" });
+      if (!/\/standalone$/.test(id) || !ID_RE.test(id.replace(/\/standalone$/, ""))) return send(res, 400, { error: "bad id" });
       const path = await bundleFile(id);
       if (!path) return send(res, 404, { error: "unknown build" });
       return serveFile(res, path, { "content-type": "application/zip", "cache-control": "public, max-age=31536000, immutable" });
