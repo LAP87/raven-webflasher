@@ -30,7 +30,7 @@
   const usb = typeof navigator !== "undefined" && "usb" in navigator;
   // only builds with a standalone package (RAVEN with its own runtime) can be installed here
   const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && !!b.standalone));
-  const sel = $derived(builds.find((b) => b.id === selId) ?? null);
+  const sel = $derived(visible.find((b) => b.id === selId) ?? null);
   const blocked = $derived(!st ? "not connected"
     : st.mode.route === "blocked" ? st.mode.reason
     : !st.firmwareOk ? `firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`
@@ -48,11 +48,9 @@
     const h = (Date.now() - Date.parse(iso)) / 36e5;
     return h < 1 ? "just now" : h < 24 ? `${Math.round(h)} h ago` : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   }
-  function pickDefault() {
-    const ok = builds.filter((b) => !!b.standalone);
-    const stable = ok.filter((b) => b.channel === "stable");
-    const newer = stable.find((b) => !st?.raven || compareVersions(b.mod_version, st.raven) > 0);
-    selId = (newer ?? stable[0] ?? ok.find((b) => b.channel !== "test") ?? ok[0])?.id ?? null;
+  function ensureSelection() {
+    // The API orders each channel newest first. Never install a hidden test build.
+    if (!sel) selId = (visible.find((b) => b.channel === "stable") ?? visible[0])?.id ?? null;
   }
 
   async function guard(label: string, f: () => Promise<void>) {
@@ -64,7 +62,7 @@
   async function refresh() {
     st = await gog.state();
     builds = mock ? mockBuilds : await fetchBuilds();
-    if (!selId || !builds.some((b) => b.id === selId)) pickDefault();
+    ensureSelection();
   }
 
   const connect = () => guard("Connecting…", async () => { await gog.connect((s) => (busy = s)); await refresh(); screen = "pick"; });
@@ -223,17 +221,27 @@
           <div class="msg">A RAM try is running. A reboot ends it, or <button class="link inline" onclick={leaveRam} disabled={!!busy}>end it now</button>.</div>
         {/if}
         {#if st.mode.route !== "blocked"}
-        <div class="card list">
-          {#each visible as b (b.id)}
-            <button class="row" class:sel={b.id === selId} onclick={() => (selId = b.id)}>
-              <span class="name">{b.title}</span>
-              <span class="pill {b.channel}">{b.channel}</span>
-              {#if isOn(b)}<span class="pill inst">{st.ram ? "in RAM" : "installed"}</span>{/if}
-              <span class="m">{fmtDate(b.date)} · {b.notes.split("\n")[0]}</span>
-            </button>
+        <div class="card picker">
+          {#if sel}
+            <div class="chosen" aria-hidden="true">
+              <strong>{sel.title}</strong>
+              <span class="pill {sel.channel}">{sel.channel}</span>
+              {#if isOn(sel)}<span class="pill inst">{st.ram ? "in RAM" : "installed"}</span>{/if}
+              <span class="date">{fmtDate(sel.date)}</span>
+              {#if visible.length > 1}
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="m5 8 5 5 5-5" />
+                </svg>
+              {/if}
+            </div>
+            <select aria-label="RAVEN build" bind:value={selId} disabled={!!busy || visible.length === 1}>
+              {#each visible as b (b.id)}
+                <option value={b.id}>{b.title} · {b.channel} · {fmtDate(b.date)}{isOn(b) ? (st.ram ? " · in RAM" : " · installed") : ""}</option>
+              {/each}
+            </select>
           {:else}
-            <div class="row empty">{builds.length && !builds.some((b) => b.standalone) ? "No standalone builds published yet." : "No builds published yet."}</div>
-          {/each}
+            <div class="row empty">{builds.some((b) => b.standalone) ? "Only test builds are available." : "No standalone builds published yet."}</div>
+          {/if}
         </div>
         {#if sel}<p class="notes">{#each sel.notes.split("\n") as n}<span>{n}</span>{/each}</p>{/if}
         <div class="btns">
@@ -242,7 +250,10 @@
         </div>
         <div class="opts">
           {#if st.bootStartPossible}<label><input type="checkbox" bind:checked={bootStart} /> Start RAVEN at every boot</label>{/if}
-          <label><input type="checkbox" bind:checked={showTest} /> Show test builds</label>
+          <label><input type="checkbox" checked={showTest} onchange={(e) => {
+            showTest = e.currentTarget.checked;
+            ensureSelection();
+          }} /> Show test builds</label>
         </div>
         {/if}
         {#if st.raven && st.mode.route !== "blocked"}
@@ -335,8 +346,20 @@
   .row{display:flex;align-items:center;width:100%;min-height:62px;padding:0 24px;position:relative;font-size:18px;text-align:left}
   .row+.row{border-top:1px solid var(--line)}
   .row:hover:not(:disabled){background:var(--sel)}
-  .row.sel{background:var(--sel)}
-  .row.sel:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:4px;background:var(--red);border-radius:2px}
+  .picker{position:relative}
+  .picker:focus-within{outline:2px solid var(--red);outline-offset:3px}
+  .chosen{display:flex;align-items:center;min-height:62px;padding:12px 18px;font-size:18px}
+  .chosen strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto}
+  .chosen .date{margin-left:16px;color:var(--muted);font-size:14px;white-space:nowrap}
+  .chosen svg{flex:none;margin-left:12px}
+  .picker select{position:absolute;inset:0;width:100%;height:100%;opacity:0;color-scheme:dark;font:inherit;cursor:pointer}
+  .picker select:disabled{cursor:default}
+  .picker:has(select:enabled:hover){background:var(--sel)}
+  @media(max-width:540px){
+    .chosen{padding:10px 12px;font-size:16px}
+    .chosen .date{display:none}
+    .chosen .pill{margin-left:6px;padding:4px 6px;font-size:10px}
+  }
   .row .m{margin-left:auto;color:var(--muted);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%}
   .row.empty{color:var(--faint)}
   .chev{color:var(--faint);margin-left:14px}
