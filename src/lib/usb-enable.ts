@@ -32,6 +32,7 @@ async function drain(d: USBDevice, ep: number, ms: number, log: (s: string) => v
 
 /** Returns "already" when ADB is on, "enabled" when the goggles went away to come back with ADB. */
 export async function enableAdb(log: (s: string) => void): Promise<"already" | "enabled"> {
+  log("ADB is off: turning it on…");
   if (!navigator.usb) throw new Error("WebUSB is not available in this browser (use Chrome or Edge)");
   const d = await navigator.usb.requestDevice({ filters: [{ vendorId: DJI_VID }] });
   await d.open();
@@ -42,8 +43,8 @@ export async function enableAdb(log: (s: string) => void): Promise<"already" | "
   try { await d.claimInterface(lane.iface); } catch (e) {
     await d.close().catch(() => {});
     const win = /Windows/i.test(navigator.userAgent);
-    throw new Error(`Could not open the goggles' service interface (${e instanceof Error ? e.message : e}). ` + (win
-      ? `On Windows this interface must use the WinUSB driver: DJI Assistant and earlier Zadig use put libusb-win32 on it, which the browser cannot open. In Zadig choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver. Then unplug the goggles, plug them in and connect again.`
+    throw new Error(`ADB is off and the flasher could not turn it on: the goggles' service interface did not open (${e instanceof Error ? e.message : e}). ` + (win
+      ? `Zadig is not set correctly: on Windows this interface must use the WinUSB driver (DJI Assistant or earlier Zadig use leave libusb-win32 on it). In Zadig choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver. Then unplug the goggles, plug them in and connect again.`
       : `Close DJI Assistant and other programs using the goggles, then try again.`));
   }
   const gone = new Promise<void>((res) => {

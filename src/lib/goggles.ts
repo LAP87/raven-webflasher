@@ -41,8 +41,8 @@ export interface RunResult { ok: boolean; rolledBack: boolean; error?: string; d
 
 export interface Goggles {
   readonly mock: boolean;
-  connect(pick?: boolean): Promise<void>;
-  enableAdb(log: (s: string) => void): Promise<void>;
+  /** Connect over ADB; when ADB is off, turn it on over the service interface first. */
+  connect(log?: (s: string) => void): Promise<void>;
   state(): Promise<GogState>;
   run(bundle: Bundle, o: RunOpts): Promise<RunResult>;
   uninstall(purge: boolean, log: (s: string) => void): Promise<void>;
@@ -81,19 +81,22 @@ export class RealGoggles implements Goggles {
   private pkgs = new Map<string, Package>();
   constructor(adbOpts: AdbOpts = {}) { this.adbOpts = adbOpts; }
 
-  async connect(pick = true) {
+  private async open() {
     await this.dev?.close();
-    this.dev = await GogglesAdb.open(pick, this.adbOpts);
+    this.dev = await GogglesAdb.open(false, this.adbOpts);
   }
 
-  async enableAdb(log: (s: string) => void) {
-    if ((await enableAdbOverUsb(log)) === "already") { await this.connect(false); return; }
+  async connect(log: (s: string) => void = () => {}) {
+    // goggles with ADB this site may already use: no picker
+    try { await this.open(); return; } catch { /* none yet */ }
+    // the picker lists the goggles with ADB on or off; with ADB off, turn it on first
+    if ((await enableAdbOverUsb(log)) === "already") { await this.open(); return; }
     // the goggles come back with ADB after a few seconds; an allowed device needs no click
     for (let i = 0; i < 20; i++) {
       await wait(1000);
-      try { await this.connect(false); log("ADB is on"); return; } catch { /* not back yet */ }
+      try { await this.open(); log("ADB is on"); return; } catch { /* not back yet */ }
     }
-    throw new Error("ADB should be on now: click “Connect goggles”.");
+    throw new Error("ADB should be on now: click “Connect goggles” again.");
   }
 
   private need(): GogglesAdb {
@@ -309,7 +312,6 @@ class MockGoggles implements Goggles {
     raven: null, dir: null, ram: false, bootStart: false, bootStartPossible: true, running: false, lastBoot: null, lastCrash: null,
   };
   async connect() { await wait(400); }
-  async enableAdb(log: (s: string) => void) { log("ADB is already enabled"); }
   async state() { await wait(150); return structuredClone(this.s); }
   async run(bundle: Bundle, o: RunOpts): Promise<RunResult> {
     const steps: Step[] = ["check", "prepare", "upload", "commit", "start", "health", "finish"];

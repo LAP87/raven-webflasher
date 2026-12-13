@@ -67,11 +67,7 @@
     if (!selId || !builds.some((b) => b.id === selId)) pickDefault();
   }
 
-  const connect = () => guard("Connecting…", async () => { await gog.connect(); await refresh(); screen = "pick"; });
-  const enable = () => guard("Enabling ADB…", async () => {
-    await gog.enableAdb((s) => (busy = s));
-    await refresh(); screen = "pick";
-  });
+  const connect = () => guard("Connecting…", async () => { await gog.connect((s) => (busy = s)); await refresh(); screen = "pick"; });
 
   async function start(target: "ram" | "vendor") {
     const b = sel;
@@ -193,7 +189,6 @@
             <div class="msg warn">This browser has no WebUSB. Open this page in Chrome or Edge on a computer.</div>
           {:else}
             <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
-            <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
           {/if}
           <div class="check"><span>Goggles 3, stock firmware 01.00.1600</span><span>Fully stock goggles: RAVEN brings its own runtime</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
           <div class="msg support">Supported for now: fully stock goggles. tinkerglass isn't supported yet (coming later): remove it first. Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
