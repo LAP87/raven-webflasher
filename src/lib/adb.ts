@@ -30,7 +30,7 @@ export class GogglesAdb {
   static async open(pick: boolean, o: AdbOpts = {}): Promise<GogglesAdb> {
     let d: AdbDaemonWebUsbDevice | undefined = (await manager(o).getDevices({ filters: [...FILTERS] }))[0];
     if (!d && pick) d = await manager(o).requestDevice({ filters: [...FILTERS] });
-    if (!d) throw new NoAdbError("No goggles with ADB found. Use “Enable ADB first”, then connect again.");
+    if (!d) throw new NoAdbError("No goggles with ADB found. Click “Connect goggles” again.");
     let conn;
     try { conn = await d.connect(); } catch (e) {
       if (e instanceof AdbDaemonWebUsbDevice.DeviceBusyError)
