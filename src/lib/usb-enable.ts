@@ -41,7 +41,10 @@ export async function enableAdb(log: (s: string) => void): Promise<"already" | "
   if (!lane) { await d.close().catch(() => {}); throw new Error("The goggles' service interface was not found: power them on fully, then try again."); }
   try { await d.claimInterface(lane.iface); } catch (e) {
     await d.close().catch(() => {});
-    throw new Error(`Could not open the goggles' service interface (${e instanceof Error ? e.message : e}). Close DJI Assistant and other programs using the goggles, then try again.`);
+    const win = /Windows/i.test(navigator.userAgent);
+    throw new Error(`Could not open the goggles' service interface (${e instanceof Error ? e.message : e}). ` + (win
+      ? `On Windows this interface must use the WinUSB driver: DJI Assistant and earlier Zadig use put libusb-win32 on it, which the browser cannot open. In Zadig choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver. Then unplug the goggles, plug them in and connect again.`
+      : `Close DJI Assistant and other programs using the goggles, then try again.`));
   }
   const gone = new Promise<void>((res) => {
     const h = (ev: USBConnectionEvent) => { if (ev.device === d) { navigator.usb.removeEventListener("disconnect", h); res(); } };

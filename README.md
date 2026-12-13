@@ -36,6 +36,16 @@ tinkerglass from this site is planned. Until then the flasher detects tinkerglas
 remove it first. Other mods, mod loaders or modified firmware are not supported; the flasher detects
 them and installs nothing.
 
+## Windows: "Unable to claim interface"
+
+Turning on ADB goes over the goggles' DUML service interface (**Interface 4**, USB ID `2CA3 0020 04`).
+Chrome and Edge on Windows can only open it with the **WinUSB** driver; DJI Assistant (its
+`device_bulk.inf`) and earlier Zadig use put **libusb-win32** on it, and connecting then fails with
+`claimInterface ... Unable to claim interface`. Fix once with [Zadig](https://zadig.akeo.ie/):
+Options → List All Devices → *BULK Interface (Interface 4)* → WinUSB → Replace Driver, then replug.
+The flasher says this in its error on Windows, and the landing page FAQ explains it. Only needed when
+ADB is still off (once ADB is on, the flasher uses the ADB interface).
+
 ## Removing RAVEN
 
 Open the flasher, connect, **Remove RAVEN** (`tgd uninstall`; saved channels are kept), then
