@@ -261,7 +261,9 @@ export class RealGoggles implements Goggles {
       log(`${pkg.dir} is running and healthy`);
       return { ok: true, rolledBack: false, dir: pkg.dir };
     }
-    const crash = after?.last_crash && before !== null && after.last_crash !== before.last_crash ? ` (${after.last_crash})` : "";
+    const lastCrash = after?.last_crash;
+    const crash = lastCrash && lastCrash !== before?.last_crash
+      ? ` (${before ? "" : "last recorded crash, timing unverified: "}${lastCrash})` : "";
     const error = `RAVEN did not become healthy${crash}`;
     log(error);
     let rolledBack = false;
