@@ -33,6 +33,7 @@ export const BOOT_CMD = "/cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD";
 
 const M = {
   raven: "@@RAVEN_ON", noRaven: "@@RAVEN_OFF", tg: "@@TG_ON", noTg: "@@TG_OFF", nat: "@@NAT_DIR", natRun: "@@NAT_RUNNING",
+  usb: "@@USB", partial: "@@PARTIAL",
   preload: "@@PRELOAD", programs: "@@PROGRAMS", bootCmd: "@@BOOTCMD", end: "@@END",
 };
 
@@ -42,6 +43,9 @@ const WRITABLE = "^/(data|cache|tmp|mnt|sdcard|storage|blackbox)/";
 export const PROBE = [
   `if [ -x ${RAVEN.tgd} ]; then echo ${M.raven}; ${RAVEN.tgd} status 2>&1; else echo ${M.noRaven}; fi`,
   `if [ -x ${OTHERS.tinkerglassTgd} ]; then echo ${M.tg}; ${OTHERS.tinkerglassTgd} status 2>&1; else echo ${M.noTg}; fi`,
+  // tinkerglass #153: uninstall can remove current/bin/tgd while its USB service lives on.
+  `if [ -L ${OTHERS.tinkerglassRoot}/current ] || [ -e ${OTHERS.tinkerglassRoot}/current ] || [ -e ${OTHERS.tinkerglassRoot}/boot.rc ]; then echo ${M.partial}; fi`,
+  `echo ${M.usb}; getprop sys.usb.config; getprop sys.usb.state; getprop init.svc.tinkerglass_usbd; pidof tg-usbd >/dev/null && echo running`,
   `[ -d ${OTHERS.natartos} ] && echo ${M.nat}`,
   // natartos has no init script: it runs only when a tool started inject.sh from a shell (the
   // pattern can't match this grep's own command line)
@@ -65,7 +69,8 @@ export interface TgdStatus {
 
 export interface Probe {
   raven: { present: boolean; status: TgdStatus | null; text: string };
-  tinkerglass: { present: boolean; status: TgdStatus | null; text: string };
+  complete: boolean;
+  tinkerglass: { usbActive: boolean; partial: boolean; present: boolean; status: TgdStatus | null; text: string };
   natartos: { present: boolean; running: boolean };
   /** LD_PRELOAD entries of the running stock UI */
   preload: string[];
@@ -93,8 +98,13 @@ export function parseProbe(out: string): Probe {
   const all = Object.values(M);
   const rText = between(out, M.raven, all), tText = between(out, M.tg, all);
   return {
+    complete: out.includes(M.usb) && out.trimEnd().endsWith(M.end),
     raven: { present: out.includes(M.raven), status: out.includes(M.raven) ? json(rText) : null, text: rText },
-    tinkerglass: { present: out.includes(M.tg), status: out.includes(M.tg) ? json(tText) : null, text: tText },
+    tinkerglass: {
+      present: out.includes(M.tg), status: out.includes(M.tg) ? json(tText) : null, text: tText,
+      partial: !out.includes(M.tg) && out.includes(M.partial),
+      usbActive: between(out, M.usb, all).split(/[\s,]+/).some(v => ["tinkerglass", "running", "restarting"].includes(v)),
+    },
     natartos: { present: out.includes(M.nat), running: out.includes(M.natRun) },
     preload: between(out, M.preload, all).split(/\s+/).flatMap((l) => l.replace(/^LD_PRELOAD=/, "").split(":")).filter(Boolean),
     programs: between(out, M.programs, all).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")),
@@ -126,8 +136,9 @@ function UNSUPPORTED(p: Probe): string | null {
 }
 
 export function classify(p: Probe): InstallMode {
-  // tinkerglass: its tgd is there (installed, or a RAM try). An empty /vendor/tinkerglass (the RAM
-  // try's mount point, or a version kept after an uninstall) runs nothing and does not count.
+  if (!p.complete)
+    return { route: "blocked", reason: "The goggles check was interrupted. Reconnect and check again." };
+  // An empty mount point or an unused version directory alone is harmless.
   if (p.tinkerglass.present) {
     const v = p.tinkerglass.status?.version;
     const running = p.tinkerglass.status?.session?.running;
@@ -135,6 +146,10 @@ export function classify(p: Probe): InstallMode {
       `tinkerglass${v ? ` ${v}` : ""} is on these goggles${running ? " and running" : ""}. tinkerglass isn't supported yet: support for adding RAVEN to tinkerglass is coming later. ` +
       "For now: remove tinkerglass with its own app (Uninstall), restart the goggles, then connect again." };
   }
+  if (p.tinkerglass.partial)
+    return { route: "blocked", reason: "The tinkerglass uninstall appears incomplete. Finish uninstalling with the tinkerglass app, restart the goggles, then connect again." };
+  if (p.tinkerglass.usbActive)
+    return { route: "blocked", reason: "tinkerglass USB is still active after removal. Power the goggles off and back on, then reconnect. If this persists, check USB mode in the tinkerglass app." };
   if (p.natartos.running)
     return { route: "blocked", reason: "natartos is running on these goggles. Restart the goggles (it does not start by itself), then connect again." };
   const unknown = UNSUPPORTED(p);

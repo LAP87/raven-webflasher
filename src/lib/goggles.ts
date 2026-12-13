@@ -152,6 +152,8 @@ export class RealGoggles implements Goggles {
     return {
       firmware, firmwareOk, permissive, mode,
       other: probe.tinkerglass.present ? `tinkerglass ${probe.tinkerglass.status?.version ?? ""}`.trim()
+        : probe.tinkerglass.partial ? "tinkerglass (incomplete uninstall)"
+        : probe.tinkerglass.usbActive ? "tinkerglass USB"
         : probe.natartos.present ? "natartos" : null,
       raven: installed ? s?.mods?.find((m) => m.kind === "mod")?.version ?? s?.version ?? "?" : null,
       dir: installed ? s?.dir ?? null : null, ram: !!s?.ram, bootStart: !!s?.armed, bootStartPossible: firmwareOk,

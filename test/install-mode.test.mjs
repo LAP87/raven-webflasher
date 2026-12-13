@@ -5,8 +5,9 @@ import { parseProbe, classify } from "../src/lib/install-mode.ts";
 
 const raven = '{"ok":true,"installed":true,"version":"0.1.00","dir":"v0.1.00-1805ada0","mods":[],"tree":null,"ram":false,"session":{"running":true,"info":"mode=boot","health":null}}';
 const tg = '{"ok":true,"installed":true,"version":"0.3.0","session":{"running":false,"info":null,"health":null}}';
-const out = ({ r = null, t = null, natDir = false, natRun = false, preload = "", programs = "", bootCmd = "" } = {}) =>
+const out = ({ r = null, t = null, usb = "adb", partial = false, natDir = false, natRun = false, preload = "", programs = "", bootCmd = "" } = {}) =>
   `${r === null ? "@@RAVEN_OFF" : `@@RAVEN_ON\n${r}`}\n${t === null ? "@@TG_OFF" : `@@TG_ON\n${t}`}\n` +
+  `${partial ? "@@PARTIAL\n" : ""}@@USB\n${usb}\n` +
   `${natDir ? "@@NAT_DIR\n" : ""}${natRun ? "@@NAT_RUNNING\n" : ""}` +
   `@@PRELOAD\n${preload}\n@@PROGRAMS\n${programs}\n@@BOOTCMD\n${bootCmd}\n@@END\n`;
 const run = (o) => classify(parseProbe(out(o)));
@@ -70,4 +71,19 @@ test("RAVEN's own preload, programs and boot command are fine", () => {
   assert.equal(run({ bootCmd: "leftover junk" }).route, "standalone");
   const p = parseProbe(out({ preload: "LD_PRELOAD=/a.so:/b.so" }));
   assert.deepEqual(p.preload, ["/a.so", "/b.so"]);
+});
+
+test("tinkerglass #153: USB stays active after tgd disappears, even during a RAVEN update", () => {
+  for (const usb of ["tinkerglass", "adb\r\ntinkerglass,adb", "adb\nadb\nrunning", "restarting"]) {
+    const m = run({ usb, r: raven });
+    assert.equal(m.route, "blocked");
+    assert.match(m.reason, /USB.*Power/);
+  }
+  assert.equal(run({ usb: "adb\nadb\nstopped" }).route, "standalone");
+});
+
+test("incomplete uninstall and interrupted checks block installation", () => {
+  assert.match(run({ partial: true }).reason, /incomplete/);
+  assert.equal(classify(parseProbe(out().split("@@END")[0])).route, "blocked");
+  assert.equal(classify(parseProbe("")).route, "blocked");
 });

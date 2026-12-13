@@ -36,6 +36,8 @@ tinkerglass from this site is planned. Until then the flasher detects tinkerglas
 remove it first. Other mods, mod loaders or modified firmware are not supported; the flasher detects
 them and installs nothing.
 
+If tinkerglass USB is still active after uninstall, power the goggles off and back on before reconnecting. If the flasher reports an incomplete uninstall, finish removal with the tinkerglass app first. An unused version folder alone does not block installation. See [tinkerglass issue 153](https://github.com/tinkerglass-org/tinkerglass/issues/153).
+
 ## Windows: "Unable to claim interface"
 
 Turning on ADB goes over the goggles' DUML service interface (**Interface 4**, USB ID `2CA3 0020 04`).
