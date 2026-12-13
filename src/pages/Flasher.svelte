@@ -195,7 +195,8 @@
             <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
             <button class="link" onclick={enable} disabled={!!busy}>Goggles not in the list? Enable ADB first</button>
           {/if}
-          <div class="check"><span>Goggles 3, firmware 01.00.1600</span><span>No mod loader needed: RAVEN brings its own</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
+          <div class="check"><span>Goggles 3, stock firmware 01.00.1600</span><span>Fully stock goggles: RAVEN brings its own runtime</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
+          <div class="msg support">Supported: fully stock goggles (this page) and goggles with tinkerglass (add RAVEN with the try-out tool). Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
         </div>
       </section>
 
@@ -220,6 +221,7 @@
               : "RAVEN brings its own small runtime: nothing else is needed. It adds one entry to the goggles: ANALOG in Select Aircraft."}</span>
           </div>
           {#if st.mode.note}<div class="msg">{st.mode.note}</div>{/if}
+          <div class="msg warn">Don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. RAVEN is built for 01.00.1600 only: on any other firmware it does not work (the goggles then start stock). Remove RAVEN first if you must change firmware.</div>
           {#if blocked}<div class="msg warn">{blocked}</div>{/if}
         {/if}
         {#if st.ram}
@@ -264,7 +266,7 @@
             <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
               : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
             <p>{run.ok ? (run.remove ? "The goggles run stock digital again." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
-              : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG.`)
+              : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG. Don't upgrade or downgrade the DJI firmware from now on: RAVEN only works on 01.00.1600.`)
               : run.error ?? ""}</p>
           </div>
         {/if}
@@ -378,6 +380,7 @@
   .msg.warn{border-color:rgba(255,176,32,.4);color:var(--warn)}
   .msg.err{border-color:rgba(237,1,1,.5);color:#ff6b6b;margin-top:16px;white-space:pre-wrap}
   .hero .msg{margin-top:36px}
+  .hero .msg.support{margin-top:20px}
   .st{display:flex;align-items:center;height:52px;padding:0 24px;font-size:16px}
   .st+.st{border-top:1px solid var(--line)}
   .st .i{width:26px;font-weight:700}

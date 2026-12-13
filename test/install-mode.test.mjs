@@ -5,9 +5,10 @@ import { parseProbe, classify } from "../src/lib/install-mode.ts";
 
 const raven = '{"ok":true,"installed":true,"version":"0.1.00","dir":"v0.1.00-1805ada0","mods":[],"tree":null,"ram":false,"session":{"running":true,"info":"mode=boot","health":null}}';
 const tg = '{"ok":true,"installed":true,"version":"0.3.0","session":{"running":false,"info":null,"health":null}}';
-const out = ({ r = null, t = null, natDir = false, natRun = false } = {}) =>
+const out = ({ r = null, t = null, natDir = false, natRun = false, preload = "", programs = "", bootCmd = "" } = {}) =>
   `${r === null ? "@@RAVEN_OFF" : `@@RAVEN_ON\n${r}`}\n${t === null ? "@@TG_OFF" : `@@TG_ON\n${t}`}\n` +
-  `${natDir ? "@@NAT_DIR\n" : ""}${natRun ? "@@NAT_RUNNING\n" : ""}@@END\n`;
+  `${natDir ? "@@NAT_DIR\n" : ""}${natRun ? "@@NAT_RUNNING\n" : ""}` +
+  `@@PRELOAD\n${preload}\n@@PROGRAMS\n${programs}\n@@BOOTCMD\n${bootCmd}\n@@END\n`;
 const run = (o) => classify(parseProbe(out(o)));
 
 test("clean goggles: standalone", () => {
@@ -47,4 +48,25 @@ test("markers don't match each other", () => {
   assert.equal(p.raven.present, false);
   assert.equal(p.tinkerglass.present, false);
   assert.equal(p.natartos.present, false);
+});
+
+test("any other mod blocks: a foreign preload, programs from writable storage, a foreign boot command", () => {
+  const a = run({ preload: "LD_PRELOAD=/data/local/tmp/hook.so" });
+  assert.equal(a.route, "blocked"); assert.match(a.reason, /hook\.so/); assert.match(a.reason, /stock goggles and goggles with tinkerglass/);
+  const b = run({ programs: "/data/local/tmp/fpvd\n/cache/x" });
+  assert.equal(b.route, "blocked"); assert.match(b.reason, /fpvd/);
+  const c = run({ bootCmd: "/data/other/start.sh; : upgrade_test" });
+  assert.equal(c.route, "blocked"); assert.match(c.reason, /boot command/);
+});
+
+test("RAVEN's own preload, programs and boot command are fine", () => {
+  const m = run({ r: raven,
+    preload: "LD_PRELOAD=/vendor/raven/current/lib/loader.so:/vendor/raven/current/core/display.so",
+    programs: "/data/raven/stage/files/bin/tgd",
+    bootCmd: "/system/bin/setprop ctl.loadrc /vendor/raven/current/boot.rc; /system/bin/setprop dji.raven.boot 1; : upgrade_test" });
+  assert.deepEqual(m, { route: "standalone" });
+  // a block without the marker is never run by the stock reader
+  assert.equal(run({ bootCmd: "leftover junk" }).route, "standalone");
+  const p = parseProbe(out({ preload: "LD_PRELOAD=/a.so:/b.so" }));
+  assert.deepEqual(p.preload, ["/a.so", "/b.so"]);
 });

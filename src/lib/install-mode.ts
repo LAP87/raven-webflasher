@@ -1,8 +1,13 @@
-// What is on the goggles, and whether RAVEN can go on:
-//   standalone  no other mod platform: RAVEN installs with its own small runtime (/vendor/raven),
-//               or is there already (install again, update, remove)
-//   blocked     another platform is installed (tinkerglass) or running (natartos)
-//               (nothing is installed until that is sorted out)
+// What is on the goggles, and whether RAVEN can go on. RAVEN supports two setups: fully stock
+// goggles (this flasher installs it, with its own small runtime) and goggles with tinkerglass
+// (RAVEN as a tinkerglass mod, installed with raven's try-out tool, not here). Anything else is
+// not supported, so the flasher installs nothing next to it:
+//   standalone  stock goggles, or goggles with this flasher's RAVEN on them (install again,
+//               update, remove)
+//   blocked     tinkerglass (use the tinkerglass route), natartos running, or signs of any other
+//               mod: a library preloaded into the goggles' UI that isn't RAVEN's, a program running
+//               from writable storage, a saved boot command that isn't RAVEN's
+// The firmware (stock 01.00.1600 only) is checked by goggles.ts.
 // One shell round trip gathers the facts (`PROBE`); `classify` decides, without device access.
 
 /** RAVEN's runtime on the goggles (standalone/contract/device.json in raven-analog/raven). */
@@ -23,7 +28,17 @@ export const OTHERS = {
   natartos: "/vendor/natartos",
 } as const;
 
-const M = { raven: "@@RAVEN_ON", noRaven: "@@RAVEN_OFF", tg: "@@TG_ON", noTg: "@@TG_OFF", nat: "@@NAT_DIR", natRun: "@@NAT_RUNNING", end: "@@END" };
+/** DJI's saved-command slot that boot start uses (one slot: a command in it that isn't ours belongs
+ *  to another mod, or to DJI's own update flow; either way nothing is installed until it's gone). */
+export const BOOT_CMD = "/cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD";
+
+const M = {
+  raven: "@@RAVEN_ON", noRaven: "@@RAVEN_OFF", tg: "@@TG_ON", noTg: "@@TG_OFF", nat: "@@NAT_DIR", natRun: "@@NAT_RUNNING",
+  preload: "@@PRELOAD", programs: "@@PROGRAMS", bootCmd: "@@BOOTCMD", end: "@@END",
+};
+
+/** Writable places a stock system never runs programs from. */
+const WRITABLE = "^/(data|cache|tmp|mnt|sdcard|storage|blackbox)/";
 
 export const PROBE = [
   `if [ -x ${RAVEN.tgd} ]; then echo ${M.raven}; ${RAVEN.tgd} status 2>&1; else echo ${M.noRaven}; fi`,
@@ -32,6 +47,10 @@ export const PROBE = [
   // natartos has no init script: it runs only when a tool started inject.sh from a shell (the
   // pattern can't match this grep's own command line)
   `grep -qs 'natartos/inje[c]t.sh' /proc/[0-9]*/cmdline && echo ${M.natRun}`,
+  // the stock UI's environment: a mod hooks it with LD_PRELOAD (RAVEN's runtime does too)
+  `echo ${M.preload}; for p in $(pidof dji_glasses); do tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep '^LD_PRELOAD='; done`,
+  `echo ${M.programs}; for e in /proc/[0-9]*/exe; do readlink $e; done 2>/dev/null | grep -E '${WRITABLE}' | sort -u | head -n 20`,
+  `echo ${M.bootCmd}; head -c 600 ${BOOT_CMD} 2>/dev/null | tr '\\n' ' '; echo`,
   `echo ${M.end}`,
 ].join("; ");
 
@@ -49,6 +68,12 @@ export interface Probe {
   raven: { present: boolean; status: TgdStatus | null; text: string };
   tinkerglass: { present: boolean; status: TgdStatus | null; text: string };
   natartos: { present: boolean; running: boolean };
+  /** LD_PRELOAD entries of the running stock UI */
+  preload: string[];
+  /** programs running from writable storage */
+  programs: string[];
+  /** the saved boot command (empty when none) */
+  bootCmd: string;
 }
 
 function json(text: string): TgdStatus | null {
@@ -72,12 +97,34 @@ export function parseProbe(out: string): Probe {
     raven: { present: out.includes(M.raven), status: out.includes(M.raven) ? json(rText) : null, text: rText },
     tinkerglass: { present: out.includes(M.tg), status: out.includes(M.tg) ? json(tText) : null, text: tText },
     natartos: { present: out.includes(M.nat), running: out.includes(M.natRun) },
+    preload: between(out, M.preload, all).split(/\s+/).flatMap((l) => l.replace(/^LD_PRELOAD=/, "").split(":")).filter(Boolean),
+    programs: between(out, M.programs, all).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")),
+    bootCmd: between(out, M.bootCmd, all),
   };
 }
 
 export type InstallMode =
   | { route: "standalone"; note?: string }
   | { route: "blocked"; reason: string };
+
+const NOT_SUPPORTED = " RAVEN supports fully stock goggles and goggles with tinkerglass, nothing else: remove that mod " +
+  "(or restore stock firmware), restart the goggles, then connect again.";
+const ours = (path: string) => path.startsWith(`${RAVEN.root}/`) || path.startsWith(`${RAVEN.data}/`);
+
+/** Signs of a mod that is neither RAVEN nor tinkerglass, or null. */
+function UNSUPPORTED(p: Probe): string | null {
+  const pre = p.preload.filter((l) => !ours(l));
+  if (pre.length) return `Another mod is loaded into the goggles' UI (${pre.slice(0, 3).join(", ")}).${NOT_SUPPORTED}`;
+  const prog = p.programs.filter((l) => !ours(l));
+  if (prog.length) return `Programs that are not part of the stock firmware are running (${prog.slice(0, 3).join(", ")}).${NOT_SUPPORTED}`;
+  // tgd's own test (boot.c foreign_pending): the stock reader runs a block holding the marker
+  const cmd = p.bootCmd.trim();
+  if (cmd.includes("upgrade_test") && !cmd.includes(`${RAVEN.root}/`) && !cmd.includes("dji.raven.boot"))
+    return `A boot command that isn't RAVEN's is saved on the goggles (${cmd.slice(0, 120)}). It belongs to another mod or to a ` +
+      "firmware update that hasn't finished: restart the goggles (a pending DJI update completes on the next boot), then connect again." +
+      " If it stays, another mod saved it." + NOT_SUPPORTED;
+  return null;
+}
 
 export function classify(p: Probe): InstallMode {
   // tinkerglass: its tgd is there (installed, or a RAM try). An empty /vendor/tinkerglass (the RAM
@@ -92,6 +139,8 @@ export function classify(p: Probe): InstallMode {
   }
   if (p.natartos.running)
     return { route: "blocked", reason: "natartos is running on these goggles. Restart the goggles (it does not start by itself), then connect again." };
+  const unknown = UNSUPPORTED(p);
+  if (unknown) return { route: "blocked", reason: unknown };
   const nat = p.natartos.present ? "natartos' files are on these goggles (inactive: it never starts by itself); RAVEN leaves them alone." : undefined;
   if (!p.raven.present) return nat ? { route: "standalone", note: nat } : { route: "standalone" };
   // RAVEN's own install never blocks: an install runs the new version's tgd from the upload, so

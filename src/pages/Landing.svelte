@@ -11,7 +11,9 @@
     { t: "Try or install", d: "Try it in RAM, or install it so it starts at every boot. Update later with one click." },
   ];
   const faq = [
-    { q: "Which goggles and firmware?", a: "DJI Goggles 3 on firmware 01.00.1600. The flasher checks the firmware before it installs anything." },
+    { q: "Which goggles and firmware?", a: "DJI Goggles 3 on stock firmware 01.00.1600. The flasher checks the firmware before it installs anything." },
+    { q: "Which setups are supported?", a: "Two: fully stock goggles (install RAVEN here) and goggles with tinkerglass (add RAVEN to tinkerglass with RAVEN's try-out tool). Other mods, mod loaders or modified firmware are not supported: the flasher looks for them and installs nothing next to them." },
+    { q: "Can I update the DJI firmware?", a: "No: don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. RAVEN only works on 01.00.1600; after a firmware change it no longer starts (the goggles start stock). Remove RAVEN first if you must change firmware." },
     { q: "What do I need on the goggles first?", a: "Nothing. RAVEN brings its own small runtime and turns on ADB itself. If another mod platform (tinkerglass) is installed, the flasher says so and installs nothing until it is removed." },
     { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs in its own folder, adds one entry (ANALOG in Select Aircraft), and a failed start rolls back by itself. Hold BACK while powering on to skip it for one boot." },
     { q: "Can I use my phone?", a: "Not for installing: the flasher needs WebUSB on a computer (Chrome or Edge on Windows, macOS, Linux or ChromeOS)." },
@@ -85,7 +87,8 @@
   <div class="need card" use:reveal>
     <h3>You need</h3>
     <ul>
-      <li>DJI Goggles 3, firmware 01.00.1600</li>
+      <li>DJI Goggles 3, stock firmware 01.00.1600 (don't update it)</li>
+      <li>No other mods (tinkerglass: use the try-out tool)</li>
       <li>A computer with Chrome or Edge</li>
       <li>A USB-C cable</li>
     </ul>

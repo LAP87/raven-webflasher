@@ -28,6 +28,17 @@ pnpm run check          # type check
   `?mock=installed` pretends RAVEN is on them already, `?mock=tinkerglass` that tinkerglass is
   (nothing can be installed).
 
+## Supported setups
+
+RAVEN supports exactly two setups: **fully stock** DJI Goggles 3 on firmware 01.00.1600 (this
+flasher installs RAVEN standalone) and goggles with **tinkerglass** (RAVEN as a tinkerglass mod,
+added with raven's try-out tool). Other mods, mod loaders or modified firmware are not supported;
+the flasher detects them and installs nothing.
+
+**Don't upgrade or downgrade the DJI firmware** while RAVEN is on the goggles: RAVEN only works on
+01.00.1600. After a firmware change the runtime skips its boot start (the goggles start stock);
+remove RAVEN first if the firmware must change.
+
 ## Detection (`src/lib/install-mode.ts`)
 
 One shell round trip after connecting:
@@ -37,6 +48,9 @@ One shell round trip after connecting:
   never installs next to another mod platform (one boot hook, one UI). Remove it first, or add
   RAVEN to tinkerglass with raven's try-out tool;
 - **natartos:** blocked while it runs; its files alone are inactive and left alone;
+- **any other mod:** blocked when the running stock UI preloads a library that isn't RAVEN's, a
+  program runs from writable storage (`/data`, `/cache`, `/tmp`, …), or DJI's saved boot command
+  slot holds a command that isn't RAVEN's (the runtime itself never overwrites such a command);
 - **RAVEN** (`/vendor/raven/current/bin/tgd status`): version, RAM try, start at power-on.
 
 ## Install (`src/lib/goggles.ts`, `src/lib/package.ts`)
