@@ -3,9 +3,8 @@ import type { Build, Bundle } from "./builds.ts";
 
 const day = (d: number) => new Date(Date.now() - d * 864e5).toISOString();
 const b = (id: string, channel: Build["channel"], title: string, notes: string, d: number, mod: string): Build => ({
-  id, channel, title, notes, date: day(d), git: id.slice(-7), mod_version: mod, core: "0.3.0",
-  firmware: ["01.00.1600"], size: 7_800_000, sha256: "0".repeat(64), url: "",
-  ...(channel !== "test" ? { standalone: { size: 3_100_000, sha256: "0".repeat(64), url: "" } } : {}),
+  id, channel, title, notes, date: day(d), git: id.slice(-7), mod_version: mod, core: `raven-runtime ${mod}`,
+  firmware: ["01.00.1600"], standalone: { size: 370_000, sha256: "0".repeat(64), url: "" },
 });
 
 export const mockBuilds: Build[] = [
@@ -15,7 +14,8 @@ export const mockBuilds: Build[] = [
   b("raven-0.2.9-05a6ddb", "stable", "RAVEN 0.2.9", "Colour: ACC, burst-phase killer\nS2 reset fixed\nGain control", 1.2, "0.2.9"),
 ];
 
-export async function mockLoad(build: Build, _route: "loader" | "standalone", progress: (d: number, t: number) => void): Promise<Bundle> {
-  for (let i = 0; i <= 10; i++) { progress(i * build.size / 10, build.size); await new Promise((r) => setTimeout(r, 40)); }
+export async function mockLoad(build: Build, progress: (d: number, t: number) => void): Promise<Bundle> {
+  const size = build.standalone?.size ?? 1;
+  for (let i = 0; i <= 10; i++) { progress(i * size / 10, size); await new Promise((r) => setTimeout(r, 40)); }
   return { build, zip: new Uint8Array() };
 }

@@ -11,11 +11,14 @@
     { t: "Try or install", d: "Try it in RAM, or install it so it starts at every boot. Update later with one click." },
   ];
   const faq = [
-    { q: "Which goggles and firmware?", a: "DJI Goggles 3 on firmware 01.00.1600. The flasher checks the firmware before it installs anything." },
-    { q: "What do I need on the goggles first?", a: "A mod loader has to be installed already. The flasher checks for it and won't install RAVEN without it." },
-    { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs next to the mod loader, and a failed start rolls back by itself." },
+    { q: "Which goggles and firmware?", a: "DJI Goggles 3 on stock firmware 01.00.1600. The flasher checks the firmware before it installs anything." },
+    { q: "Which setups are supported?", a: "For now only fully stock goggles. tinkerglass isn't supported yet: adding RAVEN to tinkerglass is coming later. Until then, remove tinkerglass before you install RAVEN. Other mods, mod loaders or modified firmware are not supported: the flasher looks for them and installs nothing next to them." },
+    { q: "How do I remove RAVEN?", a: "Open the flasher, connect the goggles and click Remove RAVEN (under On the goggles). Then restart the goggles once (off and on): they are fully stock again. Your saved channels stay on the goggles in case you install RAVEN again." },
+    { q: "Can I update the DJI firmware?", a: "No: don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. RAVEN only works on 01.00.1600; after a firmware change it no longer starts (the goggles start stock). Remove RAVEN first if you must change firmware." },
+    { q: "What do I need on the goggles first?", a: "Nothing. RAVEN brings its own small runtime and turns on ADB itself. If tinkerglass or another mod is installed, the flasher says so and installs nothing until it is removed." },
+    { q: "Does it change the goggles' system?", a: "No. RAVEN never writes the system partition. It installs in its own folder, adds one entry (ANALOG in Select Aircraft), and a failed start rolls back by itself. Hold BACK while powering on to skip it for one boot." },
     { q: "Can I use my phone?", a: "Not for installing: the flasher needs WebUSB on a computer (Chrome or Edge on Windows, macOS, Linux or ChromeOS)." },
-    { q: "Can I fly digital again?", a: "Yes. Exit to digital from the RAVEN menu, or remove RAVEN from the flasher." },
+    { q: "Can I fly digital again?", a: "Yes. For one flight: exit to digital from the RAVEN menu, or hold BACK while powering on to skip RAVEN for that boot. For good: remove RAVEN with the flasher (see How do I remove RAVEN?)." },
     { q: "Is it finished?", a: "It is young and under active development. Test builds are marked as such. Use it at your own risk." },
   ];
   const canFlash = !isMobile && hasWebUsb;
@@ -85,11 +88,20 @@
   <div class="need card" use:reveal>
     <h3>You need</h3>
     <ul>
-      <li>DJI Goggles 3, firmware 01.00.1600</li>
-      <li>A mod loader on the goggles</li>
+      <li>DJI Goggles 3, stock firmware 01.00.1600 (don't update it)</li>
+      <li>No other mods (tinkerglass isn't supported yet, coming later)</li>
       <li>A computer with Chrome or Edge</li>
       <li>A USB-C cable</li>
     </ul>
+  </div>
+  <div id="remove" class="need remove card" use:reveal>
+    <h3>Remove RAVEN</h3>
+    <ol>
+      <li>Open the flasher and connect the goggles.</li>
+      <li>Click <b>Remove RAVEN</b> (under <i>On the goggles</i>). Your saved channels are kept.</li>
+      <li>Restart the goggles once (off and on). They are fully stock again.</li>
+    </ol>
+    <p>Only want digital for one flight? Exit to digital in the RAVEN menu, or hold BACK while powering on.</p>
   </div>
 </section>
 
@@ -195,6 +207,10 @@
   .need{margin-top:14px}
   .need ul{list-style:none;padding:0;display:flex;flex-wrap:wrap;gap:10px 28px;margin-top:12px;color:var(--muted);font-size:15px}
   .need li:before{content:"✓";color:var(--lock);font-weight:700;margin-right:8px}
+  .remove ol{padding-left:22px;margin:12px 0 10px;color:var(--muted);font-size:15px;line-height:1.7}
+  .remove ol b{color:var(--text)}
+  .remove li:before{content:none}
+  .remove p{color:var(--muted);font-size:14px;margin:0}
   .faq{display:grid;grid-template-columns:1fr 1fr;gap:12px}
   details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 20px;transition:border-color .3s}
   details[open]{border-color:rgba(237,1,1,.35)}

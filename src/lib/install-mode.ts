@@ -1,59 +1,150 @@
-// Which way RAVEN goes onto these goggles:
-//   loader      a mod loader is installed and healthy: RAVEN installs as a mod in it, next to the
-//               user's other mods (the loader's own install, health check and rollback)
-//   standalone  no mod loader: RAVEN installs on its own
-//   blocked     something is in the way (a damaged loader install, a standalone test session
-//               still running): nothing is installed until it is sorted out
+// What is on the goggles, and whether RAVEN can go on. For now RAVEN supports fully stock goggles
+// only (this flasher installs it, with its own small runtime); adding RAVEN to tinkerglass is
+// planned. Anything else is not supported, so the flasher installs nothing next to it:
+//   standalone  stock goggles, or goggles with this flasher's RAVEN on them (install again,
+//               update, remove)
+//   blocked     tinkerglass (use the tinkerglass route), natartos running, or signs of any other
+//               mod: a library preloaded into the goggles' UI that isn't RAVEN's, a program running
+//               from writable storage, a saved boot command that isn't RAVEN's
+// The firmware (stock 01.00.1600 only) is checked by goggles.ts.
 // One shell round trip gathers the facts (`PROBE`); `classify` decides, without device access.
 
-/** The mod loader's control program on the goggles, and the RAM staging area of RAVEN's
- *  standalone launcher (functional paths on the goggles). */
-export const LOADER_CTL = "/vendor/tinkerglass/current/bin/tgd";
-export const STANDALONE_STAGE = "/dev/rk-stage";
+/** RAVEN's runtime on the goggles (standalone/contract/device.json in raven-analog/raven). */
+export const RAVEN = {
+  root: "/vendor/raven",
+  tgd: "/vendor/raven/current/bin/tgd",
+  data: "/data/raven",
+  stage: "/data/raven/stage",
+  stageTgd: "/data/raven/stage/files/bin/tgd",
+  sessionDomain: "u:r:dji_services:s0",
+  treeMode: "0771",
+} as const;
 
-const MARK = { loader: "@@LOADER", none: "@@NO_LOADER", stage: "@@STAGE" };
+/** Other mod platforms for DJI Goggles 3 (functional paths on the goggles). */
+export const OTHERS = {
+  tinkerglassTgd: "/vendor/tinkerglass/current/bin/tgd",
+  tinkerglassRoot: "/vendor/tinkerglass",
+  natartos: "/vendor/natartos",
+} as const;
 
-export const PROBE =
-  `if [ -x ${LOADER_CTL} ]; then echo ${MARK.loader}; ${LOADER_CTL} status 2>&1; else echo ${MARK.none}; fi; ` +
-  `echo ${MARK.stage}; ls ${STANDALONE_STAGE} 2>/dev/null`;
+/** DJI's saved-command slot that boot start uses (one slot: a command in it that isn't ours belongs
+ *  to another mod, or to DJI's own update flow; either way nothing is installed until it's gone). */
+export const BOOT_CMD = "/cache/upgrade_test/UP_INFO_BLK_UP_TEST_SAVED_CMD";
 
-export interface LoaderStatus {
-  installed?: boolean; version?: string; dir?: string; ram?: boolean; armed?: boolean;
-  boot_start_installed?: boolean; index_error?: string; tree?: string | null;
+const M = {
+  raven: "@@RAVEN_ON", noRaven: "@@RAVEN_OFF", tg: "@@TG_ON", noTg: "@@TG_OFF", nat: "@@NAT_DIR", natRun: "@@NAT_RUNNING",
+  preload: "@@PRELOAD", programs: "@@PROGRAMS", bootCmd: "@@BOOTCMD", end: "@@END",
+};
+
+/** Writable places a stock system never runs programs from. */
+const WRITABLE = "^/(data|cache|tmp|mnt|sdcard|storage|blackbox)/";
+
+export const PROBE = [
+  `if [ -x ${RAVEN.tgd} ]; then echo ${M.raven}; ${RAVEN.tgd} status 2>&1; else echo ${M.noRaven}; fi`,
+  `if [ -x ${OTHERS.tinkerglassTgd} ]; then echo ${M.tg}; ${OTHERS.tinkerglassTgd} status 2>&1; else echo ${M.noTg}; fi`,
+  `[ -d ${OTHERS.natartos} ] && echo ${M.nat}`,
+  // natartos has no init script: it runs only when a tool started inject.sh from a shell (the
+  // pattern can't match this grep's own command line)
+  `grep -qs 'natartos/inje[c]t.sh' /proc/[0-9]*/cmdline && echo ${M.natRun}`,
+  // the stock UI's environment: a mod hooks it with LD_PRELOAD (RAVEN's runtime does too)
+  `echo ${M.preload}; for p in $(pidof dji_glasses); do tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep '^LD_PRELOAD='; done`,
+  `echo ${M.programs}; for e in /proc/[0-9]*/exe; do readlink $e; done 2>/dev/null | grep -E '${WRITABLE}' | sort -u | head -n 20`,
+  `echo ${M.bootCmd}; head -c 600 ${BOOT_CMD} 2>/dev/null | tr '\\n' ' '; echo`,
+  `echo ${M.end}`,
+].join("; ");
+
+/** `tgd status` (RAVEN's runtime and tinkerglass print the same shape). */
+export interface TgdStatus {
+  ok?: boolean; tgd?: string; installed?: boolean; version?: string; dir?: string; ram?: boolean; armed?: boolean;
+  boot_start_installed?: boolean; boot_trigger?: boolean | null; index_error?: string; tree?: string | null;
   mods?: { id: string; version: string; kind: "core" | "mod" }[]; other_versions?: string[];
+  attempts?: number; attempts_max?: number; disabled?: boolean;
+  last_boot?: string | null; last_crash?: string | null;
+  session?: { running: boolean; info: string | null; health: string | null };
 }
 
 export interface Probe {
-  loaderPresent: boolean;
-  status: LoaderStatus | null;     // null: no answer, or not JSON
-  statusText: string;              // what the loader printed, for the error message
-  stageDirs: string[];             // standalone launcher sessions staged in RAM
+  raven: { present: boolean; status: TgdStatus | null; text: string };
+  tinkerglass: { present: boolean; status: TgdStatus | null; text: string };
+  natartos: { present: boolean; running: boolean };
+  /** LD_PRELOAD entries of the running stock UI */
+  preload: string[];
+  /** programs running from writable storage */
+  programs: string[];
+  /** the saved boot command (empty when none) */
+  bootCmd: string;
+}
+
+function json(text: string): TgdStatus | null {
+  const line = text.split("\n").filter((l) => l.trim().startsWith("{")).pop();
+  if (!line) return null;
+  try { return JSON.parse(line); } catch { return null; }
+}
+
+function between(out: string, a: string, b: string[]): string {
+  const i = out.indexOf(a);
+  if (i < 0) return "";
+  const rest = out.slice(i + a.length);
+  const j = Math.min(...b.map((m) => rest.indexOf(m)).filter((k) => k >= 0), rest.length);
+  return rest.slice(0, j).trim();
 }
 
 export function parseProbe(out: string): Probe {
-  const [head, stage = ""] = out.split(MARK.stage);
-  const loaderPresent = head.includes(MARK.loader);
-  const text = head.replace(MARK.loader, "").replace(MARK.none, "").trim();
-  let status: LoaderStatus | null = null;
-  const line = text.split("\n").find((l) => l.trim().startsWith("{"));
-  if (line) { try { status = JSON.parse(line); } catch { status = null; } }
-  const stageDirs = stage.split(/\s+/).map((s) => s.trim()).filter((s) => /^[0-9a-f]{6,64}$/i.test(s));
-  return { loaderPresent, status, statusText: text, stageDirs };
+  const all = Object.values(M);
+  const rText = between(out, M.raven, all), tText = between(out, M.tg, all);
+  return {
+    raven: { present: out.includes(M.raven), status: out.includes(M.raven) ? json(rText) : null, text: rText },
+    tinkerglass: { present: out.includes(M.tg), status: out.includes(M.tg) ? json(tText) : null, text: tText },
+    natartos: { present: out.includes(M.nat), running: out.includes(M.natRun) },
+    preload: between(out, M.preload, all).split(/\s+/).flatMap((l) => l.replace(/^LD_PRELOAD=/, "").split(":")).filter(Boolean),
+    programs: between(out, M.programs, all).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("/")),
+    bootCmd: between(out, M.bootCmd, all),
+  };
 }
 
 export type InstallMode =
-  | { route: "loader"; loaderVersion: string }
-  | { route: "standalone" }
+  | { route: "standalone"; note?: string }
   | { route: "blocked"; reason: string };
 
+const NOT_SUPPORTED = " For now RAVEN supports fully stock goggles only: remove that mod " +
+  "(or restore stock firmware), restart the goggles, then connect again.";
+const ours = (path: string) => path.startsWith(`${RAVEN.root}/`) || path.startsWith(`${RAVEN.data}/`);
+
+/** Signs of a mod that is neither RAVEN nor tinkerglass, or null. */
+function UNSUPPORTED(p: Probe): string | null {
+  const pre = p.preload.filter((l) => !ours(l));
+  if (pre.length) return `Another mod is loaded into the goggles' UI (${pre.slice(0, 3).join(", ")}).${NOT_SUPPORTED}`;
+  const prog = p.programs.filter((l) => !ours(l));
+  if (prog.length) return `Programs that are not part of the stock firmware are running (${prog.slice(0, 3).join(", ")}).${NOT_SUPPORTED}`;
+  // tgd's own test (boot.c foreign_pending): the stock reader runs a block holding the marker
+  const cmd = p.bootCmd.trim();
+  if (cmd.includes("upgrade_test") && !cmd.includes(`${RAVEN.root}/`) && !cmd.includes("dji.raven.boot"))
+    return `A boot command that isn't RAVEN's is saved on the goggles (${cmd.slice(0, 120)}). It belongs to another mod or to a ` +
+      "firmware update that hasn't finished: restart the goggles (a pending DJI update completes on the next boot), then connect again." +
+      " If it stays, another mod saved it." + NOT_SUPPORTED;
+  return null;
+}
+
 export function classify(p: Probe): InstallMode {
-  if (p.stageDirs.length)
-    return { route: "blocked", reason: "A standalone RAVEN test session is still loaded in RAM. Restart the goggles, then connect again." };
-  if (!p.loaderPresent) return { route: "standalone" };
-  const s = p.status;
-  if (!s) return { route: "blocked", reason: `The mod loader is there but did not answer (${p.statusText.slice(-160) || "no output"}). Restart the goggles and try again; nothing will be installed over a loader that doesn't answer.` };
-  if (s.index_error) return { route: "blocked", reason: `The mod loader's install is damaged (${s.index_error}). Repair or reinstall the mod loader first.` };
-  if (s.tree) return { route: "blocked", reason: `The mod loader's files are not in order (${s.tree}). Repair or reinstall the mod loader first.` };
-  if (!s.installed) return { route: "blocked", reason: "The mod loader's program is there but no version is installed. Reinstall the mod loader, or remove it to install RAVEN standalone." };
-  return { route: "loader", loaderVersion: s.version ?? "?" };
+  // tinkerglass: its tgd is there (installed, or a RAM try). An empty /vendor/tinkerglass (the RAM
+  // try's mount point, or a version kept after an uninstall) runs nothing and does not count.
+  if (p.tinkerglass.present) {
+    const v = p.tinkerglass.status?.version;
+    const running = p.tinkerglass.status?.session?.running;
+    return { route: "blocked", reason:
+      `tinkerglass${v ? ` ${v}` : ""} is on these goggles${running ? " and running" : ""}. tinkerglass isn't supported yet: support for adding RAVEN to tinkerglass is coming later. ` +
+      "For now: remove tinkerglass with its own app (Uninstall), restart the goggles, then connect again." };
+  }
+  if (p.natartos.running)
+    return { route: "blocked", reason: "natartos is running on these goggles. Restart the goggles (it does not start by itself), then connect again." };
+  const unknown = UNSUPPORTED(p);
+  if (unknown) return { route: "blocked", reason: unknown };
+  const nat = p.natartos.present ? "natartos' files are on these goggles (inactive: it never starts by itself); RAVEN leaves them alone." : undefined;
+  if (!p.raven.present) return nat ? { route: "standalone", note: nat } : { route: "standalone" };
+  // RAVEN's own install never blocks: an install runs the new version's tgd from the upload, so
+  // installing again is how a damaged one is repaired
+  const s = p.raven.status;
+  if (!s) return { route: "standalone", note: `RAVEN's runtime is there but did not answer (${p.raven.text.slice(-160) || "no output"}). Installing again repairs it.` };
+  if (s.index_error) return { route: "standalone", note: `RAVEN's install is damaged (${s.index_error}). Installing again repairs it.` };
+  return { route: "standalone" };
 }
