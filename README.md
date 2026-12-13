@@ -26,15 +26,16 @@ pnpm run check          # type check
   `/flasher` says it needs Chrome or Edge on a computer.
 - `http://localhost:8080/flasher?mock` runs the flow with pretend goggles and builds;
   `?mock=installed` pretends RAVEN is on them already, `?mock=tinkerglass` that tinkerglass is
-  (nothing can be installed).
+  (nothing can be installed), `?mock=n3` / `?mock=g2` / `?mock=unknown` the other detection states.
 
 ## Supported setups
 
 For now RAVEN supports **fully stock** DJI Goggles 3 on firmware 01.00.1600 only: this flasher
-installs RAVEN standalone. **tinkerglass is not supported yet**; adding RAVEN to an installed
-tinkerglass from this site is planned. Until then the flasher detects tinkerglass and asks to
-remove it first. Other mods, mod loaders or modified firmware are not supported; the flasher detects
-them and installs nothing.
+installs RAVEN standalone. The Goggles N3 and Goggles 2 are detected and refused (“no build yet”):
+N3 support is being ported, and G2 uses a different radio die. **tinkerglass is not supported yet**;
+adding RAVEN to an installed tinkerglass from this site is planned. Until then the flasher detects
+tinkerglass and asks to remove it first. Other mods, mod loaders or modified firmware are not
+supported; the flasher detects them and installs nothing.
 
 ## Windows: "Unable to claim interface"
 
@@ -56,11 +57,24 @@ RAVEN: exit to digital in the RAVEN menu, or hold BACK while powering on.
 01.00.1600. After a firmware change the runtime skips its boot start (the goggles start stock);
 remove RAVEN first if the firmware must change.
 
-## Detection (`src/lib/install-mode.ts`)
+## Detection (`src/lib/targets.ts`, `src/lib/install-mode.ts`)
 
-One shell round trip after connecting:
+WebUSB alone cannot tell the models apart: all three enumerate as `2ca3:0020` in normal mode, and
+in the hook/diagnostic state the Sparrow2 AP is `2ca3:1020` for both the Goggles 3 and the N3.
+After connecting, one shell call reads the goggles' own properties:
 
-- **firmware:** `ro.dji.build.version`; RAVEN's receiver is built for 01.00.1600 only;
+- **model:** `ro.product.device` (`e3t_zv902` Goggles 3, `e3t_zv300` Goggles N3, `e3t_zv900`
+  Goggles 2), with `ro.dji.build.version` as the fallback (`10.00.67.17` = G3 01.00.1600,
+  `10.00.59.41` = N3 01.00.0900);
+- **firmware:** `ro.dji.build.version`; RAVEN's receiver is built for Goggles 3 01.00.1600 only;
+
+The **Target** dropdown defaults to Auto (the detected model). A selection that does not match the
+connected goggles is refused with the evidence, and N3/G2 show “no build yet” with install off:
+only Goggles 3 has a payload in this repo today. Builds are looked up by target id, so an N3
+release becomes a data change.
+
+The rest of the check is in `src/lib/install-mode.ts`, one shell round trip:
+
 - **tinkerglass** (`/vendor/tinkerglass/current/bin/tgd`, installed or as a RAM try): blocked, not
   supported yet (planned). RAVEN never installs next to another mod platform (one boot hook, one
   UI);

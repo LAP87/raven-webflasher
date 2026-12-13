@@ -1,15 +1,15 @@
 <script lang="ts">
   import { compareVersions } from "../lib/version.ts";
   import { fetchBuilds, loadBuild, type Build, type Bundle } from "../lib/builds.ts";
-  import { makeGoggles, SUPPORTED_FIRMWARE, type GogState, type MockKind, type Step } from "../lib/goggles.ts";
+  import { makeGoggles, SUPPORTED_FIRMWARE, mockKind, type GogState, type Step } from "../lib/goggles.ts";
+  import { TARGETS, TARGET_IDS, targetLabel, resolveTarget, buildsForTarget, isTargetId, type Selection, type TargetId } from "../lib/targets.ts";
   import { mockBuilds, mockLoad } from "../lib/mock.ts";
   import GoggleStatus, { type Status } from "../components/GoggleStatus.svelte";
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
-  // ?mock=installed / ?mock=tinkerglass: pretend goggles with RAVEN on them / with tinkerglass
-  const mk = q.get("mock");
-  const gog = makeGoggles(mock, (mk === "installed" || mk === "tinkerglass" ? mk : "clean") as MockKind);
+  // ?mock=installed / tinkerglass / n3 / g2 / unknown: pretend goggles for the UI states
+  const gog = makeGoggles(mock, mockKind(q.get("mock")));
 
   type Screen = "connect" | "pick" | "install" | "done";
   let screen = $state<Screen>("connect");
@@ -19,6 +19,7 @@
   let builds = $state<Build[]>([]);
   let showTest = $state(false);
   let selId = $state<string | null>(null);
+  let targetSel = $state<Selection>("auto");
   let bootStart = $state(true);
 
   // the running (or last) install
@@ -28,11 +29,23 @@
   let bundles = new Map<string, Bundle>();
 
   const usb = typeof navigator !== "undefined" && "usb" in navigator;
-  // only builds with a standalone package (RAVEN with its own runtime) can be installed here
-  const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && !!b.standalone));
-  const sel = $derived(builds.find((b) => b.id === selId) ?? null);
+  const detection = $derived(st?.detection ?? null);
+  const detectedLabel = $derived(st ? targetLabel(st.detection.model) : "No goggles");
+  // a published standalone build for the target counts as a payload (adding N3 is a data change)
+  const hasBuild = (t: TargetId) => buildsForTarget(builds.filter((b) => !!b.standalone), t).length > 0;
+  const targetState = $derived(detection ? resolveTarget(targetSel, detection, hasBuild) : null);
+  const selectedSpec = $derived(targetSel === "auto" ? null : TARGETS[targetSel]);
+  const listTarget = $derived(targetState?.kind === "ready" ? targetState.target : null);
+  // only builds with a standalone package (RAVEN with its own runtime), and only for the chosen target
+  const visible = $derived(listTarget
+    ? buildsForTarget(builds.filter((b) => (showTest || b.channel !== "test") && !!b.standalone), listTarget)
+    : []);
+  const sel = $derived(visible.find((b) => b.id === selId) ?? null);
   const blocked = $derived(!st ? "not connected"
     : st.mode.route === "blocked" ? st.mode.reason
+    : targetState?.kind === "mismatch" ? targetState.message
+    : targetState?.kind === "unknown" ? targetState.message
+    : targetState?.kind === "unsupported" ? targetState.message
     : !st.firmwareOk ? `firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`
     : !st.permissive ? "SELinux stayed enforcing: reconnect, or restart the goggles and connect again"
     : "");
@@ -48,11 +61,17 @@
     const h = (Date.now() - Date.parse(iso)) / 36e5;
     return h < 1 ? "just now" : h < 24 ? `${Math.round(h)} h ago` : new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   }
-  function pickDefault() {
-    const ok = builds.filter((b) => !!b.standalone);
+  function pickDefault(target: Selection = targetSel) {
+    const ts = st ? resolveTarget(target, st.detection, hasBuild) : null;
+    const t = ts?.kind === "ready" ? ts.target : null;
+    const ok = t ? buildsForTarget(builds.filter((b) => !!b.standalone), t) : [];
     const stable = ok.filter((b) => b.channel === "stable");
     const newer = stable.find((b) => !st?.raven || compareVersions(b.mod_version, st.raven) > 0);
     selId = (newer ?? stable[0] ?? ok.find((b) => b.channel !== "test") ?? ok[0])?.id ?? null;
+  }
+  function setTarget(v: string) {
+    targetSel = isTargetId(v) ? v : "auto";
+    pickDefault(targetSel);
   }
 
   async function guard(label: string, f: () => Promise<void>) {
@@ -64,7 +83,11 @@
   async function refresh() {
     st = await gog.state();
     builds = mock ? mockBuilds : await fetchBuilds();
-    if (!selId || !builds.some((b) => b.id === selId)) pickDefault();
+    const d = st.detection;
+    console.info("[raven] detection", {
+      model: d.model, firmware: d.firmware, product: d.product, build: d.build, usb: d.usb, evidence: d.evidence,
+    });
+    if (!selId || !visible.some((b) => b.id === selId)) pickDefault();
   }
 
   const connect = () => guard("Connecting…", async () => { await gog.connect((s) => (busy = s)); await refresh(); screen = "pick"; });
@@ -72,6 +95,9 @@
   async function start(target: "ram" | "vendor") {
     const b = sel;
     if (!b || !st) return;
+    // the target decides first: a mismatch, unknown device or missing payload installs nothing
+    const ts = resolveTarget(targetSel, st.detection, hasBuild);
+    if (ts.kind !== "ready") { error = `${ts.message} Nothing was installed.`; return; }
     // the checker decides; a blocked one installs nothing (buttons are off then too)
     if (st.mode.route === "blocked") { error = `${st.mode.reason} Nothing was installed.`; return; }
     run = { build: b, target, remove: false, phase: "download", pct: 0, log: [] };
@@ -151,6 +177,7 @@
     }
     if (st) {
       return { kind: "ready", rows: [
+        ["Device", detectedLabel],
         ["Firmware", st.firmware],
         ["Other mods", st.other ?? "none"],
         ["RAVEN", st.raven ? `${st.raven}${st.ram ? " · RAM try" : ""}` : "not installed"],
@@ -167,7 +194,7 @@
   <div class="bar">
   <div class="status">
     {#if mock}<span class="mock">Demo mode</span>{/if}
-    {#if st}<span><i class="dot"></i>Goggles 3 · {st.firmware}</span>{:else}<span><i class="dot off"></i>No goggles connected</span>{/if}
+    {#if st}<span><i class="dot"></i>{detectedLabel} · {st.firmware}</span>{:else}<span><i class="dot off"></i>No goggles connected</span>{/if}
   </div>
 
   <nav class="steps">
@@ -198,14 +225,49 @@
     {:else if screen === "pick" && st}
       <section class="col enter">
         <div class="card dev">
+          <div><small>Device</small><b>{detectedLabel}</b></div>
           <div><small>Firmware</small><b>{st.firmware}</b></div>
           <div><small>Other mods</small><b>{st.other ?? "none"}</b></div>
           <div><small>RAVEN now</small><b>{st.raven ? `${st.raven}${st.ram ? " · RAM try" : st.bootStart ? " · at power-on" : ""}` : "—"}</b></div>
         </div>
+        <details class="evidence">
+          <summary>Detection evidence</summary>
+          <pre>{st.detection.evidence.join("\n")}</pre>
+        </details>
+        <div class="card target">
+          <h2>Target</h2>
+          <label class="row trow">
+            <span>Install for</span>
+            <select value={targetSel} onchange={(e) => setTarget(e.currentTarget.value)}>
+              <option value="auto">Auto · {detectedLabel}</option>
+              {#each TARGET_IDS as id}
+                <option value={id}>{TARGETS[id].label}{TARGETS[id].payload ? "" : " (no build yet)"}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+        {#if selectedSpec && !selectedSpec.payload && targetState?.kind === "mismatch"}
+          <div class="msg warn">No build for {selectedSpec.label} yet: {selectedSpec.reason} Install stays off until one is published.</div>
+        {/if}
         {#if st.mode.route === "blocked"}
           <div class="card noloader">
             <h3>Nothing can be installed right now</h3>
             <p>{st.mode.reason}</p>
+            <button class="btn" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>{busy || "Check again"}</button>
+          </div>
+        {:else if targetState && targetState.kind !== "ready"}
+          <div class="card noloader" class:mismatch={targetState.kind === "mismatch"}>
+            {#if targetState.kind === "unsupported"}
+              <h3>No build for {targetState.label} yet</h3>
+              <p>{targetState.reason}</p>
+              <p>Install is off until a {targetState.label} payload is published: nothing will be installed for the wrong model.</p>
+            {:else if targetState.kind === "mismatch"}
+              <h3>That target does not match these goggles</h3>
+              <p>{targetState.message}</p>
+            {:else}
+              <h3>Could not identify the goggles</h3>
+              <p>{targetState.message}</p>
+            {/if}
             <button class="btn" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>{busy || "Check again"}</button>
           </div>
         {:else}
@@ -232,7 +294,9 @@
               <span class="m">{fmtDate(b.date)} · {b.notes.split("\n")[0]}</span>
             </button>
           {:else}
-            <div class="row empty">{builds.length && !builds.some((b) => b.standalone) ? "No standalone builds published yet." : "No builds published yet."}</div>
+            <div class="row empty">{listTarget
+              ? (builds.some((b) => !!b.standalone) ? `No builds for ${TARGETS[listTarget].label} yet.` : "No standalone builds published yet.")
+              : `No builds for ${selectedSpec?.label ?? detectedLabel} yet.`}</div>
           {/each}
         </div>
         {#if sel}<p class="notes">{#each sel.notes.split("\n") as n}<span>{n}</span>{/each}</p>{/if}
@@ -357,6 +421,14 @@
   .dev div{flex:1;padding:14px 20px}.dev div+div{border-left:1px solid var(--line)}
   .dev small{display:block;color:var(--faint);font-size:12px;text-transform:uppercase;letter-spacing:.08em;margin-bottom:6px}
   .dev b{font-size:16px}
+  .evidence{margin:-8px 4px 18px;color:var(--faint);font-size:13px}
+  .evidence summary{cursor:pointer;color:var(--muted)}
+  .evidence pre{white-space:pre-wrap;font:12px/1.55 ui-monospace,Consolas,monospace;color:var(--muted);margin:8px 0 0;padding:10px 12px;background:rgba(16,20,25,.6);border:1px solid var(--line);border-radius:8px}
+  .target .row{min-height:54px}
+  .trow{gap:16px;font-size:16px}
+  .trow select{background:var(--cell);border:1px solid var(--line);border-radius:10px;color:#fff;font:inherit;padding:9px 12px;max-width:62%}
+  .noloader.mismatch{border-color:rgba(237,1,1,.45)}
+  .noloader.mismatch h3{color:#ff6b6b}
   .notes{color:var(--muted);font-size:14px;line-height:1.6;margin:-4px 4px 0;display:flex;flex-wrap:wrap;gap:4px 18px}
   .notes span:before{content:"· ";color:var(--red)}
   .btns{display:flex;gap:14px;margin-top:20px}
