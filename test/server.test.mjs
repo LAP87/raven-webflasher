@@ -53,4 +53,10 @@ test("channel falls back to the release kind", () => {
   assert.equal(checkEntry(e, { tag_name: "latest" }).channel, "latest");
 });
 
+test("passes a known target through and drops an unknown one", () => {
+  const e = { id: "raven-x", standalone: { size: 1, sha256: "a".repeat(64) } };
+  assert.equal(checkEntry({ ...e, target: "n3" }, null).target, "n3");
+  assert.equal(checkEntry({ ...e, target: "n9" }, null).target, undefined);
+});
+
 test.after(() => server.close());
