@@ -28,6 +28,7 @@ const DIST = join(here, "dist");
 const LIST_TTL_MS = 5 * 60 * 1000;
 const ID_RE = /^raven-[A-Za-z0-9._-]{1,80}$/;
 const CHANNELS = new Set(["stable", "latest", "test"]);
+const MODELS = new Set(["g3", "n3", "g2"]);
 
 const gh = (url, accept = "application/vnd.github+json") =>
   fetch(url, { headers: { accept, "user-agent": "raven-flasher", ...(TOKEN ? { authorization: `Bearer ${TOKEN}` } : {}) } });
@@ -45,6 +46,8 @@ export function checkEntry(e, release) {
     id: e.id, channel, title: s(e.title || e.id, 80), notes: s(e.notes, 2000), date: s(e.date || release?.published_at, 40),
     git: s(e.git, 40), mod_version: s(e.mod_version, 40), core: s(e.core, 40),
     firmware: Array.isArray(e.firmware) ? e.firmware.map((f) => s(f, 20)) : [],
+    // newer releases name their model; older G3 releases omit it and the page treats them as g3
+    target: MODELS.has(e.target) ? e.target : undefined,
     standalone: { size: sa.size, sha256: sa.sha256, url: `/api/bundle/${e.id}/standalone` },
   };
 }

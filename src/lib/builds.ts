@@ -1,5 +1,7 @@
 // Builds the flasher offers: listed by our server (/api/builds, from GitHub Releases),
 // downloaded through it (/api/bundle/<id>/standalone) and checked here against the listed sha256.
+import type { TargetId } from "./targets.ts";
+
 export type Channel = "stable" | "latest" | "test";
 
 export interface Build {
@@ -12,6 +14,8 @@ export interface Build {
   mod_version: string;   // RAVEN's version
   core: string;          // the runtime the build was made with
   firmware: string[];
+  /** the goggles model this build is for; absent on older G3 releases (treated as g3) */
+  target?: TargetId;
   /** the standalone package (RAVEN with its own runtime), the one this flasher installs */
   standalone?: { size: number; sha256: string; url: string };
 }
