@@ -253,7 +253,10 @@
         {#if st.raven && st.mode.route !== "blocked"}
           <div class="card manage">
             <h2>On the goggles</h2>
-            {#if !st.ram}<button class="row" onclick={toggleBoot} disabled={!!busy || !st.bootStartPossible}>Start at power-on: {st.bootStart ? "on" : "off"}<span class="m">{st.bootStart ? "turn off" : "turn on"} · hold BACK at power-on to skip once</span><span class="chev">›</span></button>{/if}
+            {#if !st.ram}<button class="row sw-row" role="switch" aria-checked={!!st.bootStart} onclick={toggleBoot} disabled={!!busy || !st.bootStartPossible}>
+              <span class="sw-text">Start at power-on<small>hold BACK at power-on to skip once</small></span>
+              <span class="sw" class:on={st.bootStart} aria-hidden="true"><i></i></span>
+            </button>{/if}
             <button class="row" onclick={() => remove(false)} disabled={!!busy}>Remove RAVEN<span class="m">back to stock (restart the goggles afterwards); your channels are kept</span><span class="chev">›</span></button>
           </div>
         {/if}
@@ -341,6 +344,13 @@
   .row .m{margin-left:auto;color:var(--muted);font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%}
   .row.empty{color:var(--faint)}
   .chev{color:var(--faint);margin-left:14px}
+  .sw-text{display:flex;flex-direction:column;gap:2px}
+  .sw-text small{color:var(--muted);font-size:13px;font-weight:400}
+  .sw{margin-left:auto;flex:none;width:48px;height:28px;border-radius:14px;background:var(--line);position:relative;transition:background .2s}
+  .sw i{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:transform .2s}
+  .sw.on{background:var(--red)}
+  .sw.on i{transform:translateX(20px)}
+  .sw-row{padding-top:10px;padding-bottom:10px}
   .manage .row .chev:first-child,.manage .row>.chev{margin-left:auto}
   .manage .row .m+.chev{margin-left:14px}
   .pill{font-size:11px;font-weight:700;letter-spacing:.07em;padding:4px 9px;border-radius:99px;margin-left:12px;text-transform:uppercase}
