@@ -249,8 +249,8 @@ export class RealGoggles implements Goggles {
     o.step("health");
     const after = await this.waitHealthy(log);
 
-    o.step("finish");
     if (healthy(after)) {
+      o.step("finish");
       if (previous && !ram) { await this.tgd("finalize"); log(`removed the previous version ${previous}`); }
       if (!ram) {
         try {
@@ -261,7 +261,7 @@ export class RealGoggles implements Goggles {
       log(`${pkg.dir} is running and healthy`);
       return { ok: true, rolledBack: false, dir: pkg.dir };
     }
-    const crash = after?.last_crash ? ` (${after.last_crash})` : "";
+    const crash = after?.last_crash && before !== null && after.last_crash !== before.last_crash ? ` (${after.last_crash})` : "";
     const error = `RAVEN did not become healthy${crash}`;
     log(error);
     let rolledBack = false;

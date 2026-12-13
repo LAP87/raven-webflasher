@@ -273,8 +273,9 @@
           {#each run.remove ? [] : PHASES as p}
             {@const i = order.indexOf(p.id)}
             {@const cur = order.indexOf(run.phase)}
-            <div class="st" class:ok={i < cur || (screen === "done" && run.ok)} class:run={i === cur && screen === "install"} class:wait={i > cur}>
-              <span class="i">{i < cur || (screen === "done" && run.ok) ? "✓" : i === cur && screen === "install" ? "●" : "○"}</span>{p.label(run.target)}
+            {@const failed = i === cur && screen === "done" && !run.ok}
+            <div class="st" class:failed class:ok={i < cur || (screen === "done" && run.ok)} class:run={i === cur && screen === "install"} class:wait={i > cur}>
+              <span class="i">{failed ? "×" : i < cur || (screen === "done" && run.ok) ? "✓" : i === cur && screen === "install" ? "●" : "○"}</span>{p.label(run.target)}
               {#if i === cur && screen === "install" && run.pct > 0 && run.pct < 1}<span class="m">{Math.round(run.pct * 100)} %</span>{/if}
             </div>
           {/each}
@@ -391,7 +392,7 @@
   .st{display:flex;align-items:center;height:52px;padding:0 24px;font-size:16px}
   .st+.st{border-top:1px solid var(--line)}
   .st .i{width:26px;font-weight:700}
-  .st.ok .i{color:var(--lock)}.st.run .i{color:var(--red)}.st.wait{color:var(--faint)}
+  .st.ok .i{color:var(--lock)}.st.failed .i,.st.run .i{color:var(--red)}.st.wait{color:var(--faint)}
   .st .m{margin-left:auto;color:var(--muted);font-size:14px}
   .log{font:12.5px/1.6 ui-monospace,Consolas,monospace;color:var(--faint);padding:14px 24px;border-top:1px solid var(--line);min-height:96px;white-space:pre-wrap;margin:0}
   .result{text-align:center;margin:10px 0 28px}
