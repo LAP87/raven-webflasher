@@ -27,7 +27,10 @@ conflict and the flasher refuses to install. `detectDevice` / `parseIdentity` in
 `<details>` block on the pick screen and logged with `console.info("[raven] detection", …)`.
 
 If ADB cannot be turned on, no model detection is possible. That is the same boundary the flasher
-already has for installing: it needs the ADB shell for both.
+already has for installing: it needs the ADB shell for both. Note that the DUML ADB-enable frames in
+`usb-enable.ts` were recorded on a Goggles 3; on an N3 or G2 with ADB off, that enable may not work,
+and the flasher cannot identify the model until ADB is up. Detection itself makes no
+model-specific writes.
 
 ## Exact diff stat
 
@@ -37,11 +40,11 @@ already has for installing: it needs the ADB shell for both.
  server.mjs               |   3 +
  src/lib/builds.ts        |   4 +
  src/lib/goggles.ts       |  36 ++++++---
- src/lib/targets.ts       | 195 +++++++++++++++++++++++++++++++++++++++++++++++
+ src/lib/targets.ts       | 196 +++++++++++++++++++++++++++++++++++++++++++++++
  src/pages/Flasher.svelte |  96 ++++++++++++++++++++---
  test/server.test.mjs     |   6 ++
- test/targets.test.mjs    | 106 ++++++++++++++++++++++++++
- 9 files changed, 446 insertions(+), 32 deletions(-)
+ test/targets.test.mjs    | 107 ++++++++++++++++++++++++++
+ 9 files changed, 448 insertions(+), 32 deletions(-)
 ```
 
 `src/lib/targets.ts` and `test/targets.test.mjs` are new. `SUMMARY.md` is this file and is not part

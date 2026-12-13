@@ -18,6 +18,7 @@ test("firmware comes from the build string, per model", () => {
   assert.equal(detectDevice(id("e3t_zv902", "10.00.67.17")).firmware, "01.00.1600");
   assert.equal(detectDevice(id("e3t_zv300", "10.00.59.41")).firmware, "01.00.0900");
   assert.equal(detectDevice(id("e3t_zv900", "weird")).firmware, "build weird");
+  assert.equal(detectDevice(id("e3t_zv900", "V01.05")).firmware, "V01.05");
 });
 
 test("the build string is the fallback when the product property is empty", () => {

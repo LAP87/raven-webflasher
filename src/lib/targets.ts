@@ -98,6 +98,7 @@ export interface Detection {
 
 function firmwareFor(model: TargetId, build: string): string {
   const t = TARGETS[model];
+  if (build && t.firmware.includes(build)) return build;   // a unit that reports the firmware directly
   if (build && t.builds.includes(build)) return t.firmware[0];
   return build ? `build ${build}` : "unknown";
 }
