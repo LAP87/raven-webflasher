@@ -190,6 +190,7 @@
           {/if}
           <div class="check"><span>Goggles 3, stock firmware 01.00.1600</span><span>Fully stock goggles: RAVEN brings its own runtime</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
           <div class="msg support">Supported for now: fully stock goggles. tinkerglass isn't supported yet (coming later): remove it first. Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
+          <div class="msg n3"><p class="n3-head"><b>Goggles N3</b><span class="pill test">In development</span></p>The tooling is still under development. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself.</div>
         </div>
       </section>
 
@@ -412,6 +413,9 @@
   .msg.err{border-color:rgba(237,1,1,.5);color:#ff6b6b;margin-top:16px;white-space:pre-wrap}
   .hero .msg{margin-top:36px}
   .hero .msg.support{margin-top:20px}
+  .hero .msg.n3{margin-top:0;border-color:rgba(255,176,32,.35);background:linear-gradient(90deg,rgba(255,176,32,.07),var(--card) 60%);line-height:1.5}
+  .n3-head{display:flex;align-items:center;margin-bottom:4px}
+  .n3-head b{color:#fff;font-size:15px}
   .st{display:flex;align-items:center;height:52px;padding:0 24px;font-size:16px}
   .st+.st{border-top:1px solid var(--line)}
   .st .i{width:26px;font-weight:700}
