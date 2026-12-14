@@ -228,6 +228,7 @@
             <span>N3 Early Alpha · {models.N3.firmware} only · RAM only (bring-up)</span>
           </div>
           <div class="msg support">Use stock firmware. Remove tinkerglass and other mods before installing RAVEN on G3.</div>
+          <div class="msg n3"><p class="n3-head"><b>Goggles N3</b><span class="pill test">In development</span></p>The tooling is still under development. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself.</div>
         </div>
       </section>
 
@@ -483,6 +484,9 @@
   .msg.err{border-color:rgba(237,1,1,.5);color:#ff6b6b;margin-top:16px;white-space:pre-wrap}
   .hero .msg{margin-top:36px}
   .hero .msg.support{margin-top:20px}
+  .hero .msg.n3{margin-top:0;border-color:rgba(255,176,32,.35);background:linear-gradient(90deg,rgba(255,176,32,.07),var(--card) 60%);line-height:1.5}
+  .n3-head{display:flex;align-items:center;margin-bottom:4px}
+  .n3-head b{color:#fff;font-size:15px}
   .st{display:flex;align-items:center;height:52px;padding:0 24px;font-size:16px}
   .st+.st{border-top:1px solid var(--line)}
   .st .i{width:26px;font-weight:700}

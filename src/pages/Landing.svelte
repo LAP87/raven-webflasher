@@ -14,6 +14,7 @@
   ];
   const faq = [
     { q: "Which goggles and firmware?", a: `G3 Beta supports stock firmware ${models.G3.firmware}. N3 Early Alpha is on ${models.N3.firmware} only. The flasher detects both models and can install on both; the N3 build is bring-up on the test channel and may not show a picture yet.` },
+    { q: "What about the Goggles N3?", a: "The N3 tooling is still under development and not ready for general use. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself. If you're unsure, wait for a release that lists the N3 as supported." },
     { q: "Which setups are supported?", a: "For now only fully stock goggles. tinkerglass isn't supported yet: adding RAVEN to tinkerglass is coming later. Until then, remove tinkerglass before you install RAVEN. Other mods, mod loaders or modified firmware are not supported: the flasher looks for them and installs nothing next to them." },
     { q: "How do I remove RAVEN?", a: "Open the flasher, connect the goggles and click Remove RAVEN (under On the goggles). Then restart the goggles once (off and on): they are fully stock again. Your saved channels stay on the goggles in case you install RAVEN again." },
     { q: "Can I update the DJI firmware?", a: "Remove RAVEN before changing DJI firmware. Each model needs a specific firmware version. Check compatibility before updating." },
@@ -54,6 +55,7 @@
         <a class="btn ghost" href="/#features" onclick={(e) => go("/#features", e)}>What it does</a>
       </div>
       {#if !canFlash}<p class="note">The flasher needs Chrome or Edge on a computer. You can read everything here on your phone.</p>{/if}
+      <div class="n3 up" style="--d:440ms"><p class="n3-head"><b>Goggles N3</b><span>In development</span></p>The tooling is still under development. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself.</div>
     </div>
     <div class="screen-wrap" use:tilt>
       <div class="screen">
@@ -162,6 +164,10 @@
   #n3{scroll-margin-top:96px;margin-top:24px}
   .ctas{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px}
   .note{color:var(--faint);font-size:14px;margin-top:14px}
+  .n3{max-width:520px;margin-top:26px;padding:14px 18px;border-radius:14px;border:1px solid rgba(255,176,32,.3);background:linear-gradient(90deg,rgba(255,176,32,.1),rgba(7,9,12,.55) 65%);backdrop-filter:blur(6px);color:#b8c0cc;font-size:14px;line-height:1.55}
+  .n3-head{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+  .n3-head b{color:#fff;font-size:15px}
+  .n3-head span{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;padding:4px 9px;border-radius:99px;background:rgba(255,176,32,.15);color:var(--warn)}
 
   .screen-wrap{perspective:1800px;--mx:0;--my:0}
   .screen{position:relative;border-radius:22px;overflow:hidden;
