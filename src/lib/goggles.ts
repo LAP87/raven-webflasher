@@ -5,17 +5,16 @@
 // (AGPL-3.0-or-later, Copyright Zuim and contributors), cut down to one mod: upload an extracted
 // version to /data/raven/stage, `tgd commit` from the upload, start the session in the stock UI's
 // domain, wait for tgd's health check, then finalize (or roll back) and arm boot start.
+import { compatible, identify, IDENTITY_QUERY, models, type Identity, type Route } from "./models.ts";
 import type { Bundle } from "./builds.ts";
-import { GogglesAdb, type AdbOpts } from "./adb.ts";
+import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
 import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
 import { PROBE, RAVEN, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
-export interface GogState {
-  firmware: string;
-  firmwareOk: boolean;      // RAVEN has a receiver profile for it (01.00.1600 only, for now)
+export interface GogState extends Identity {
   permissive: boolean;
   mode: InstallMode;        // standalone, or blocked by another mod platform
   other: string | null;     // the other platform found, for the status rows
@@ -41,8 +40,11 @@ export interface RunResult { ok: boolean; rolledBack: boolean; error?: string; d
 
 export interface Goggles {
   readonly mock: boolean;
+  /** Read the model and firmware over ADB, then disconnect. With ADB off, the user picks the
+   *  goggles and ADB is turned on first (`route`); nothing else is sent or written. */
+  inspect(route: Route, log?: (s: string) => void): Promise<GogState>;
   /** Connect over ADB; when ADB is off, turn it on over the service interface first. */
-  connect(log?: (s: string) => void): Promise<void>;
+  connect(log?: (s: string) => void, route?: Route): Promise<void>;
   state(): Promise<GogState>;
   run(bundle: Bundle, o: RunOpts): Promise<RunResult>;
   uninstall(purge: boolean, log: (s: string) => void): Promise<void>;
@@ -51,10 +53,17 @@ export interface Goggles {
   close(): Promise<void>;
 }
 
-export const SUPPORTED_FIRMWARE = ["01.00.1600"];
-
-/** The goggles' internal build number → the firmware version DJI shows. */
-const FIRMWARE_BY_BUILD: Record<string, string> = { "10.00.67.17": "01.00.1600" };
+function detectionOnly(id: Identity): GogState {
+  const reason = id.model === "Unknown"
+    ? "We couldn't confirm the model. Check the USB connection and try again."
+    : !id.firmwareOk ? `This build does not match the tested ${id.model} firmware (${models[id.model].firmware}).`
+    : `${id.model} firmware confirmed. This read-only check has ended.`;
+  return {
+    ...id, mode: { route: "blocked", reason }, permissive: false, other: null,
+    raven: null, dir: null, ram: false, bootStart: false, bootStartPossible: false,
+    running: false, lastBoot: null, lastCrash: null,
+  };
+}
 
 /** SELinux state for fw 01.00.1600: physical addresses of the kernel's enforce word, written only
  *  when the word reads one of these signatures (a wrong address is skipped, never written). */
@@ -78,25 +87,53 @@ export class RealGoggles implements Goggles {
   readonly mock = false;
   private dev?: GogglesAdb;
   private adbOpts: AdbOpts;
+  enable: typeof enableAdbOverUsb = enableAdbOverUsb;   // the service lane enable (tests replace it)
   private pkgs = new Map<string, Package>();
   constructor(adbOpts: AdbOpts = {}) { this.adbOpts = adbOpts; }
 
-  private async open() {
-    await this.dev?.close();
-    this.dev = await GogglesAdb.open(false, this.adbOpts);
+  // A separate short-lived connection: read the identity and disconnect. Never fall back to
+  // installation; with ADB off, only the enable itself goes over the service lane.
+  async inspect(route: Route, log: (s: string) => void = () => {}): Promise<GogState> {
+    const dev = await this.link(true, route, log);
+    try {
+      const response = await dev.sh(IDENTITY_QUERY);
+      return detectionOnly(identify(response.code === 0 ? response.out : ""));
+    } finally {
+      await dev.close();
+    }
   }
 
-  async connect(log: (s: string) => void = () => {}) {
-    // goggles with ADB this site may already use: no picker
-    try { await this.open(); return; } catch { /* none yet */ }
-    // the picker lists the goggles with ADB on or off; with ADB off, turn it on first
-    if ((await enableAdbOverUsb(log)) === "already") { await this.open(); return; }
-    // the goggles come back with ADB after a few seconds; an allowed device needs no click
-    for (let i = 0; i < 20; i++) {
-      await wait(1000);
-      try { await this.open(); log("ADB is on"); return; } catch { /* not back yet */ }
+  /** An ADB connection. With `pick`, the user chooses the goggles: one with ADB off has it turned
+   *  on first. Without, a goggles this site may already open is used, or ADB is turned on. */
+  private async link(pick: boolean, route: Route, log: (s: string) => void): Promise<GogglesAdb> {
+    let device: USBDevice | undefined;
+    if (pick) {
+      device = await pickGoggles(this.adbOpts);
+      if (!device) throw new Error("No goggles selected.");
+      const d = adbDevice(device, this.adbOpts);
+      if (d) return GogglesAdb.on(d, this.adbOpts);
+    } else {
+      // goggles with ADB this site may already use: no picker
+      try { const d = await GogglesAdb.allowed(this.adbOpts); if (d) return d; } catch { /* none yet */ }
     }
-    throw new Error("ADB should be on now: click “Connect goggles” again.");
+    // the picker lists the goggles with ADB on or off; with ADB off, turn it on first
+    log("ADB is off: turning it on…");
+    device ??= await pickGoggles(this.adbOpts);
+    if (!device) throw new Error("No goggles selected.");
+    const on = await this.enable(log, { device, route, usb: this.adbOpts.usb });
+    // the goggles come back with ADB after a few seconds; an allowed device needs no click
+    for (let i = 0; on === "enabled" && i < 19; i++) {
+      await wait(1000);
+      try { const d = await GogglesAdb.allowed(this.adbOpts); if (d) { log("ADB is on"); return d; } } catch { /* not back yet */ }
+    }
+    const d = await GogglesAdb.allowed(this.adbOpts);
+    if (d) { log("ADB is on"); return d; }
+    throw new Error("ADB should be on now: click the button again.");
+  }
+
+  async connect(log: (s: string) => void = () => {}, route: Route = "G3") {
+    await this.dev?.close();
+    this.dev = await this.link(false, route, log);
   }
 
   private need(): GogglesAdb {
@@ -141,22 +178,24 @@ export class RealGoggles implements Goggles {
 
   async state(): Promise<GogState> {
     const dev = this.need();
-    const build = (await dev.sh("getprop ro.dji.build.version")).out.trim();
-    const firmware = FIRMWARE_BY_BUILD[build] ?? (build ? `build ${build}` : "unknown");
-    const firmwareOk = SUPPORTED_FIRMWARE.includes(firmware);
+    const response = await dev.sh(IDENTITY_QUERY);
+    const id = identify(response.code === 0 ? response.out : "");
+    if ((id.model !== "G3" && id.model !== "N3") || !id.firmwareOk) return detectionOnly(id);
+    const { firmwareOk } = id;
     const permissive = firmwareOk ? await this.makePermissive() : (await this.selinuxMode()) === "Permissive";
     const probe = parseProbe((await dev.sh(PROBE)).out);
     const mode = classify(probe);
     const s = probe.raven.status;
     const installed = !!s?.installed;
     return {
-      firmware, firmwareOk, permissive, mode,
+      ...id, permissive, mode,
       other: probe.tinkerglass.present ? `tinkerglass ${probe.tinkerglass.status?.version ?? ""}`.trim()
         : probe.tinkerglass.partial ? "tinkerglass (incomplete uninstall)"
         : probe.tinkerglass.usbActive ? "tinkerglass USB"
         : probe.natartos.present ? "natartos" : null,
       raven: installed ? s?.mods?.find((m) => m.kind === "mod")?.version ?? s?.version ?? "?" : null,
-      dir: installed ? s?.dir ?? null : null, ram: !!s?.ram, bootStart: !!s?.armed, bootStartPossible: firmwareOk,
+      // N3 boot start is unavailable (its boot hook is unverified): RAM trial or non-persistent install only
+      dir: installed ? s?.dir ?? null : null, ram: !!s?.ram, bootStart: !!s?.armed, bootStartPossible: firmwareOk && id.model === "G3",
       running: !!s?.session?.running, lastBoot: s?.last_boot ?? null, lastCrash: s?.last_crash ?? null,
     };
   }
@@ -218,7 +257,7 @@ export class RealGoggles implements Goggles {
     await this.requirePermissive();
     const st = await this.state();
     if (st.mode.route === "blocked") throw new Error(st.mode.reason);
-    if (!st.firmwareOk) throw new Error(`firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`);
+    if (!compatible(st, bundle.build)) throw new Error("This build does not match the connected goggles and firmware.");
     const ram = o.target === "ram";
 
     o.step("prepare");
@@ -307,15 +346,20 @@ export class RealGoggles implements Goggles {
 class MockGoggles implements Goggles {
   readonly mock = true;
   constructor(kind: MockKind = "clean") {
+    if (kind === "n3") Object.assign(this.s, { model: "N3", firmware: models.N3.firmware, bootStartPossible: false });
     if (kind === "installed") Object.assign(this.s, { raven: "0.2.9", dir: "v0.2.9-1a2b3c4d", bootStart: true, running: true, lastBoot: "ok" });
     if (kind === "tinkerglass") Object.assign(this.s, { other: "tinkerglass 0.3.0", mode: { route: "blocked", reason:
       "tinkerglass 0.3.0 is on these goggles (demo). tinkerglass isn't supported yet: support for adding RAVEN to tinkerglass is coming later. For now: remove tinkerglass with its own app (Uninstall), restart the goggles, then connect again." } });
   }
   private s: GogState = {
-    firmware: "01.00.1600", firmwareOk: true, permissive: true, mode: { route: "standalone" }, other: null,
+    model: "G3", firmware: models.G3.firmware, firmwareOk: true, permissive: true, mode: { route: "standalone" }, other: null,
     raven: null, dir: null, ram: false, bootStart: false, bootStartPossible: true, running: false, lastBoot: null, lastCrash: null,
   };
-  async connect() { await wait(400); }
+  async inspect(_route: Route) {
+    const { model, firmware, firmwareOk } = this.s;
+    return detectionOnly({ model, firmware, firmwareOk });
+  }
+  async connect(_log?: (s: string) => void, _route?: Route) { await wait(400); }
   async state() { await wait(150); return structuredClone(this.s); }
   async run(bundle: Bundle, o: RunOpts): Promise<RunResult> {
     const steps: Step[] = ["check", "prepare", "upload", "commit", "start", "health", "finish"];
@@ -338,6 +382,6 @@ class MockGoggles implements Goggles {
   async close() {}
 }
 
-export type MockKind = "clean" | "installed" | "tinkerglass";
+export type MockKind = "n3" | "clean" | "installed" | "tinkerglass";
 export const makeGoggles = (mock: boolean, kind: MockKind = "clean"): Goggles =>
   (mock ? new MockGoggles(kind) : new RealGoggles());
