@@ -11,11 +11,13 @@ import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
 import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
 import { PROBE, RAVEN, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
+import { prepareN3Selinux, readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
 export interface GogState extends Identity {
   permissive: boolean;
+  selinux?: SelinuxCheck;   // latest readback, including failed queries
   mode: InstallMode;        // standalone, or blocked by another mod platform
   other: string | null;     // the other platform found, for the status rows
   raven: string | null;     // RAVEN's version when installed (or in RAM)
@@ -86,6 +88,7 @@ function parseJson(out: string): Record<string, unknown> | null {
 export class RealGoggles implements Goggles {
   readonly mock = false;
   private dev?: GogglesAdb;
+  private lastSelinux?: SelinuxCheck;
   private adbOpts: AdbOpts;
   enable: typeof enableAdbOverUsb = enableAdbOverUsb;   // the service lane enable (tests replace it)
   private pkgs = new Map<string, Package>();
@@ -111,10 +114,10 @@ export class RealGoggles implements Goggles {
       device = await pickGoggles(this.adbOpts);
       if (!device) throw new Error("No goggles selected.");
       const d = adbDevice(device, this.adbOpts);
-      if (d) return GogglesAdb.on(d, this.adbOpts);
+      if (d) { log("ADB was already on; the enable route was skipped."); return GogglesAdb.on(d, this.adbOpts); }
     } else {
       // goggles with ADB this site may already use: no picker
-      try { const d = await GogglesAdb.allowed(this.adbOpts); if (d) return d; } catch { /* none yet */ }
+      try { const d = await GogglesAdb.allowed(this.adbOpts); if (d) { log("ADB was already on; the enable route was skipped."); return d; } } catch { /* none yet */ }
     }
     // the picker lists the goggles with ADB on or off; with ADB off, turn it on first
     log("ADB is off: turning it on…");
@@ -133,6 +136,7 @@ export class RealGoggles implements Goggles {
 
   async connect(log: (s: string) => void = () => {}, route: Route = "G3") {
     await this.dev?.close();
+    this.lastSelinux = undefined;
     this.dev = await this.link(false, route, log);
   }
 
@@ -155,11 +159,10 @@ export class RealGoggles implements Goggles {
     return parseJson(r.out) as TgdStatus | null;
   }
 
-  private async selinuxMode(): Promise<"Permissive" | "Enforcing" | "unknown"> {
-    const t = (await this.need().sh("getenforce 2>&1 || cat /sys/fs/selinux/enforce 2>&1")).out.trim();
-    if (/permissive/i.test(t) || t === "0") return "Permissive";
-    if (/enforcing/i.test(t) || t === "1" || /permission denied/i.test(t)) return "Enforcing";
-    return "unknown";
+  private async selinuxMode(): Promise<SelinuxCheck["mode"]> {
+    const preparation = this.lastSelinux?.preparation;
+    this.lastSelinux = { ...await readSelinux((cmd) => this.need().sh(cmd)), ...(preparation ? { preparation } : {}) };
+    return this.lastSelinux.mode;
   }
 
   /** Permissive until the next reboot (installing needs it); fw 01.00.1600 only. */
@@ -182,17 +185,22 @@ export class RealGoggles implements Goggles {
     const id = identify(response.code === 0 ? response.out : "");
     if ((id.model !== "G3" && id.model !== "N3") || !id.firmwareOk) return detectionOnly(id);
     const { firmwareOk } = id;
-    // The G3's adb-root shell cannot setenforce, so makePermissive pokes the kernel enforce word
-    // (fw 01.00.1600 addresses only). The N3 has no such addresses here and does not need them:
-    // its enable already ran `setenforce 0` inside the dji_services RCE (duml.ts), so just read
-    // back the mode. Running the G3 devmem probe on an N3 would read unrelated physical addresses.
-    const permissive = id.model === "G3" ? await this.makePermissive() : (await this.selinuxMode()) === "Permissive";
+    // An existing N3 ADB connection skips USB enable and its SELinux preparation.
+    // Try the normal shell command on supported N3 firmware, then verify the mode.
+    // The G3 keeps its own firmware-specific preparation.
+    let permissive: boolean;
+    if (id.model === "N3") {
+      this.lastSelinux = await prepareN3Selinux((cmd) => dev.sh(cmd));
+      permissive = this.lastSelinux.mode === "Permissive";
+    } else {
+      permissive = await this.makePermissive();
+    }
     const probe = parseProbe((await dev.sh(PROBE)).out);
     const mode = classify(probe);
     const s = probe.raven.status;
     const installed = !!s?.installed;
     return {
-      ...id, permissive, mode,
+      ...id, permissive, selinux: this.lastSelinux, mode,
       other: probe.tinkerglass.present ? `tinkerglass ${probe.tinkerglass.status?.version ?? ""}`.trim()
         : probe.tinkerglass.partial ? "tinkerglass (incomplete uninstall)"
         : probe.tinkerglass.usbActive ? "tinkerglass USB"
@@ -206,7 +214,7 @@ export class RealGoggles implements Goggles {
 
   private requirePermissive() {
     return this.selinuxMode().then((m) => {
-      if (m !== "Permissive") throw new Error("SELinux is enforcing: reconnect the goggles (or restart them and connect again)");
+      if (m !== "Permissive") throw new Error(`${selinuxSummary(this.lastSelinux)}\n${selinuxDetails(this.lastSelinux!)}`);
     });
   }
 
