@@ -132,6 +132,20 @@ test("no service lane, or no WebUSB: says so without sending", async t => {
   assert.match(e2.message, /WebUSB is not available/);
 });
 
+test("a reply is not lost after a quiet read: the lane reader keeps one transfer in flight", async t => {
+  // Regression for the N3 "log export did not answer" on goggles that did answer.
+  // The handshake listens after every frame and most stay quiet, so each leaves a
+  // read waiting. With a transfer started per read and the timed-out ones abandoned
+  // (WebUSB cannot cancel them, and delivers IN transfers in issue order), a stale
+  // transfer swallowed the probe's reply and the real N3 looked silent. The reader
+  // now holds a single transfer, so the probe reply reaches the read awaiting it.
+  const g = n3Goggles(), log = [];
+  assert.equal(await run(t, enable(g, undefined, (s) => log.push(s))), "enabled");
+  assert.deepEqual(g.sent.slice(HANDSHAKE).map(clientString), ["foo", N3_ENABLE]);
+  assert.ok(log.includes("DJI Goggles N3, firmware 01.00.0900"));
+  assert.ok(!log.some((s) => /did not answer/.test(s)));
+});
+
 test("what the packer sends for the log export is the recorded wire format", () => {
   // the Python reference (OpenDJI tools/duml/duml/frame.py): CRCs bit by bit, byte-exact against toolya's vector
   const ref = (seq, s) => {

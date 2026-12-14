@@ -36,17 +36,36 @@ function findLane(d: USBDevice): Lane | null {
 export const hasAdbInterface = (d: USBDevice) =>
   (d.configuration?.interfaces ?? []).some((i) => i.alternates.some((a) => a.interfaceClass === 0xff && a.interfaceSubclass === 0x42 && a.interfaceProtocol === 1));
 
-/** One read from the lane within `ms`: its frames (bad CRCs skipped), none when it stayed quiet. */
-async function read(d: USBDevice, ep: number, ms: number): Promise<Parsed[]> {
-  const r = await Promise.race([d.transferIn(ep, 4096), sleep(ms).then(() => null)]);
-  return r && r.status === "ok" && r.data ? parseAll(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)) : [];
+type Reader = (ms: number) => Promise<Parsed[]>;
+
+/** A reader over the lane's bulk IN endpoint that keeps a single transfer in flight.
+ *  WebUSB cannot cancel an issued IN transfer and hands transfers their bytes in the
+ *  order they were issued, so a read that gives up on a timeout must keep its transfer
+ *  and reuse it on the next read. The old code started a fresh transfer each time and
+ *  let the timed-out one run on; that abandoned transfer then took the next frame the
+ *  goggles sent, and the read actually waiting for it saw nothing. On the N3 that ate
+ *  the log-export reply to the probe, so an answering goggles looked silent ("the
+ *  goggles' log export did not answer"). Holding one transfer keeps every reply with
+ *  the read that is waiting for it. */
+function laneReader(d: USBDevice, ep: number): Reader {
+  let pending: Promise<USBInTransferResult> | null = null;
+  return async (ms) => {
+    if (!pending) {
+      pending = d.transferIn(ep, 4096);
+      pending.catch(() => {});   // kept across a timeout: never leave its later rejection unhandled
+    }
+    const r = await Promise.race([pending, sleep(ms).then(() => null)]);
+    if (r === null) return [];   // quiet within `ms`: the same transfer stays in flight for the next read
+    pending = null;
+    return r.status === "ok" && r.data ? parseAll(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)) : [];
+  };
 }
 
 /** Everything the lane says within `ms`. */
-async function listen(d: USBDevice, ep: number, ms: number): Promise<Parsed[]> {
+async function listen(read: Reader, ms: number): Promise<Parsed[]> {
   const end = Date.now() + ms, seen: Parsed[] = [];
   for (let left = ms; left > 0; left = end - Date.now()) {
-    const got = await read(d, ep, left);
+    const got = await read(left);
     if (!got.length) break;
     seen.push(...got);
   }
@@ -54,10 +73,10 @@ async function listen(d: USBDevice, ep: number, ms: number): Promise<Parsed[]> {
 }
 
 /** The first answer to a command within `ms`: its payload. */
-async function answer(d: USBDevice, ep: number, ms: number, cmdset: number, cmd: number): Promise<Uint8Array | undefined> {
+async function answer(read: Reader, ms: number, cmdset: number, cmd: number): Promise<Uint8Array | undefined> {
   const end = Date.now() + ms;
   for (let left = ms; left > 0; left = end - Date.now())
-    for (const f of await read(d, ep, left)) if (f.cmdset === cmdset && f.cmd === cmd) return f.payload;
+    for (const f of await read(left)) if (f.cmdset === cmdset && f.cmd === cmd) return f.payload;
 }
 
 const hex = (b: number) => b.toString(16).padStart(2, "0");
@@ -72,12 +91,12 @@ export interface EnableOpts {
 }
 
 /** The N3 route: ask the stock log export, then have it switch ADB on. */
-async function n3(d: USBDevice, lane: Lane, out: (f: Uint8Array) => Promise<unknown>, firmware: string | null, log: (s: string) => void) {
+async function n3(read: Reader, out: (f: Uint8Array) => Promise<unknown>, firmware: string | null, log: (s: string) => void) {
   const only = `The flasher can turn ADB on a Goggles N3 on firmware ${models.N3.firmware} only.`;
   if (firmware && firmware !== models.N3.firmware) throw new Error(`Firmware ${firmware}: ${only}`);
   const plan = blackboxPlan();
   await out(plan.probe).catch(() => { /* gone: the wait for the enable reports it */ });
-  const probe = (await answer(d, lane.in, 1500, 0x19, 0x31).catch(() => undefined))?.[0];
+  const probe = (await answer(read, 1500, 0x19, 0x31).catch(() => undefined))?.[0];
   if (probe === undefined) throw new Error(`The goggles' log export did not answer. Restart the goggles and try again. ` + (onWindows ? ZADIG + " " : "") + OTHER_PROGRAMS + ` ${only}`);
   if (probe === 0xd7) throw new Error("The goggles' log export is busy. Wait a moment, then try again.");
   if (probe !== 0xe8 && probe !== 0x00) throw new Error(`The goggles' log export refused the request (answer ${hex(probe)}). ${only}`);
@@ -106,13 +125,14 @@ export async function enableAdb(log: (s: string) => void, o: EnableOpts): Promis
     usb.addEventListener("disconnect", h);
   });
   const out = (f: Uint8Array) => d.transferOut(lane.out, f as BufferSource);
+  const read = laneReader(d, lane.in);
   try {
     const plan = enablePlan(), seen: Parsed[] = [];
     log("talking to the goggles…");
     try {
       for (const f of plan.handshake) {
         await out(f);
-        const got = await listen(d, lane.in, 80);
+        const got = await listen(read, 80);
         seen.push(...got);
         for (const a of got) if (a.cmdset === 0 && a.cmd === 1 && a.payload.length > 4) log(`goggles answered (module ${a.sender.toString(16)})`);
       }
@@ -122,15 +142,15 @@ export async function enableAdb(log: (s: string) => void, o: EnableOpts): Promis
     if (model === "Unknown") throw new Error("The goggles did not say whether they are a Goggles 3 or a Goggles N3. Restart the goggles and connect again.");
     if (reported.model !== "Unknown" && reported.model !== model) log(`the goggles report ${models[reported.model].name}; ${model} was picked`);
     log(models[model].name + (reported.firmware ? `, firmware ${reported.firmware}` : ""));
-    if (model === "N3") await n3(d, lane, out, reported.firmware, log);
+    if (model === "N3") await n3(read, out, reported.firmware, log);
     else {
       // as recorded from a working enable: the command, then a moment of listening
       log("sending the ADB enable…");
-      try { await out(plan.enable); await listen(d, lane.in, 250); }
+      try { await out(plan.enable); await listen(read, 250); }
       catch { /* the goggles may drop off the bus mid-transfer: the enable taking effect */ }
     }
     if (!(await Promise.race([gone.then(() => true), sleep(8000).then(() => false)]))) {
-      const reply = model === "N3" ? await answer(d, lane.in, 300, 0x19, 0x31).catch(() => undefined) : undefined;
+      const reply = model === "N3" ? await answer(read, 300, 0x19, 0x31).catch(() => undefined) : undefined;
       const why = model === "N3" && reply?.length ? ` (log export answer ${[...reply].map(hex).join(" ")}; later N3 firmware refuses it)`
         : model === "G3" && reported.model === "N3" ? ". They are a Goggles N3, not a Goggles 3"
         : "";
