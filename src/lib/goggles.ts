@@ -410,6 +410,17 @@ export class RealGoggles implements Goggles {
     const staged = pkg.files.filter((f) => ram.push.some((p) => f.path === p.replace(/\/$/, "") || f.path.startsWith(p)));
     if (!staged.length) throw new Error("the package has no files to stage for the N3 RAM route");
     await this.n3Stop(ram, log);   // end any earlier trial (restores stock digital first)
+    // The receiver's run state is kept on /data and survives a trial (a power cycle does not clear
+    // it). A stale l1c.cfg tells analog_view the Sparrow2 hook is still loaded, so it skips loading
+    // it and rk_analogd talks to a stock receiver: the tune then fails (-3) and the viewer exits. A
+    // stale gui_hidden/gui_hide keeps the stock GUI hidden behind it. Clear the state so every RAM
+    // trial starts from a fresh receiver.
+    const stale = [
+      `${ram.ipc}/l1c.cfg`, `${ram.ipc}/analog.status`, `${ram.ipc}/analog.cmd`, `${ram.ipc}/sdr-canvas.bin`,
+      `${ram.run_root}/display/gui_hidden`, `${ram.run_root}/display/gui_hide`, `${ram.run_root}/display/popup.lock`,
+      `${ram.run_root}/twotoz_analog/view.lock`,
+    ];
+    await dev.sh(`rm -f ${stale.map(shq).join(" ")}`);
 
     o.step("upload");
     const dirs = new Set<string>([ram.run_root]);
