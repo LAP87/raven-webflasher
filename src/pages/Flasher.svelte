@@ -6,6 +6,7 @@
   import N3Feedback from "../components/N3Feedback.svelte";
   import { mockBuilds, mockLoad } from "../lib/mock.ts";
   import GoggleStatus, { type Status } from "../components/GoggleStatus.svelte";
+  import { selinuxDetails, selinuxSummary } from "../lib/selinux.ts";
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
@@ -40,7 +41,7 @@
   const blocked = $derived(!st ? "not connected"
     : st.mode.route === "blocked" ? st.mode.reason
     : detectionOnly ? "No installation available for this device."
-    : !st.permissive ? "SELinux compatibility has not been verified. Installation is blocked. Reconnect or restart the goggles and check again."
+    : !st.permissive ? selinuxSummary(st.selinux)
     : "");
 
   function isOn(b: Build) { return !!st?.raven && st.raven === b.mod_version; }
@@ -72,7 +73,7 @@
   }
 
   // what turning ADB on is doing; kept after an error, to show where it stopped
-  const note = (s: string) => { busy = s; trace = [...trace.slice(-6), s]; };
+  const note = (s: string) => { busy = s; trace = [...trace.slice(-200), s]; };
   const back = () => { st = null; error = ""; trace = []; screen = "connect"; };
   // One button: pick the goggles, auto-detect the model (G3 or N3), turn ADB on when it is off,
   // then read the state. A G3 on the tested firmware lands on the build picker; an N3, an unknown
@@ -136,7 +137,15 @@
   const toggleBoot = () => guard("Changing start at power-on…", async () => { await gog.setBootStart(!st?.bootStart); await refresh(); });
 
   const leaveRam = () => guard("Ending the RAM try…", async () => { await gog.leaveRam(); await refresh(); });
-  const copyLog = () => navigator.clipboard.writeText(run?.log.join("\n") ?? "");
+  const diagnosticLog = () => [
+    ...(st ? [`Model: ${st.model}`, `Firmware: ${st.firmware}`, `Firmware supported: ${st.firmwareOk}`] : []),
+    "Connection:", ...trace,
+    ...(st?.selinux ? [selinuxDetails(st.selinux)] : []),
+  ].join("\n");
+  const copyDiagnostics = () => guard("Copying diagnostics…", async () => { await navigator.clipboard.writeText(diagnosticLog()); });
+  const copyLog = () => guard("Copying log…", async () => {
+    await navigator.clipboard.writeText([diagnosticLog(), ...(run?.log ?? [])].join("\n"));
+  });
 
   const PHASES: { id: Phase; label: (t: "ram" | "vendor") => string }[] = [
     { id: "download", label: () => "Download and check build" },
@@ -255,6 +264,18 @@
           {#if st.model === "N3"}<div class="msg warn">N3 support is Early Alpha and still in bring-up: RAVEN installs and runs, but may not show an analog picture yet, and start-at-power-on is not available on N3. Only firmware {models.N3.firmware} is supported. A RAM trial leaves nothing behind after a reboot.</div>{/if}
           <div class="msg warn">Don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. {st.model} support requires {st.model === "N3" ? models.N3.firmware : models.G3.firmware}. Remove RAVEN first if you must change firmware.</div>
           {#if blocked}<div class="msg warn">{blocked}</div>{/if}
+        {/if}
+        {#if st.selinux}
+          <div class="card manage">
+            <details open={!st.permissive}>
+              <summary>Connection and SELinux diagnostics</summary>
+              <pre class="log">{diagnosticLog()}</pre>
+            </details>
+            <button class="row" onclick={copyDiagnostics} disabled={!!busy}>Copy diagnostics<span class="chev">›</span></button>
+            {#if !st.permissive}
+              <button class="row" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>Check again<span class="chev">›</span></button>
+            {/if}
+          </div>
         {/if}
         {#if st.ram}
           <div class="msg">A RAM try is running. A reboot ends it, or <button class="link inline" onclick={leaveRam} disabled={!!busy}>end it now</button>.</div>
@@ -414,6 +435,7 @@
   .sw.on i{transform:translateX(20px)}
   .sw-row{padding-top:10px;padding-bottom:10px}
   .manage .row .chev:first-child,.manage .row>.chev{margin-left:auto}
+  .manage summary{padding:18px 24px;cursor:pointer;color:var(--muted)}
   .manage .row .m+.chev{margin-left:14px}
   .pill{font-size:11px;font-weight:700;letter-spacing:.07em;padding:4px 9px;border-radius:99px;margin-left:12px;text-transform:uppercase}
   .pill.stable{background:rgba(53,208,127,.14);color:var(--lock)}
@@ -460,7 +482,7 @@
   .st .i{width:26px;font-weight:700}
   .st.ok .i{color:var(--lock)}.st.failed .i,.st.run .i{color:var(--red)}.st.wait{color:var(--faint)}
   .st .m{margin-left:auto;color:var(--muted);font-size:14px}
-  .log{font:12.5px/1.6 ui-monospace,Consolas,monospace;color:var(--faint);padding:14px 24px;border-top:1px solid var(--line);min-height:96px;white-space:pre-wrap;margin:0}
+  .log{font:12.5px/1.6 ui-monospace,Consolas,monospace;color:var(--faint);padding:14px 24px;border-top:1px solid var(--line);min-height:96px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
   .result{text-align:center;margin:10px 0 28px}
   .result h1{font-size:28px}
   .result p{color:var(--muted);font-size:17px;margin-top:12px}
