@@ -243,6 +243,11 @@ export class RealGoggles implements Goggles {
       `[ -x ${shq(entry)} ] && TG_UI_FONTS=${shq(`${ram.root}/${ram.fonts}`)} ${shq(entry)} stop >/dev/null 2>&1; ` +
       `pkill -x ${RAVEN_N3.process} 2>/dev/null; pkill -x rk_analogd 2>/dev/null; true`).catch(() => {});
     for (let i = 0; i < 10 && (await this.n3Alive()); i++) await wait(300);
+    // The trial stops the stock UI while it owns VIDEO0. If analog_view was killed instead of
+    // stopped, nothing restarted it: bring the goggles back to a usable stock UI.
+    await this.need().sh(
+      `[ "$(getprop init.svc.dji_glasses)" = running ] || ` +
+      `{ setprop dji.glasses_service 1; setprop ctl.start dji_glasses; }`).catch(() => {});
     log("stopped the running RAM trial");
   }
 
@@ -410,6 +415,10 @@ export class RealGoggles implements Goggles {
     const staged = pkg.files.filter((f) => ram.push.some((p) => f.path === p.replace(/\/$/, "") || f.path.startsWith(p)));
     if (!staged.length) throw new Error("the package has no files to stage for the N3 RAM route");
     await this.n3Stop(ram, log);   // end any earlier trial (restores stock digital first)
+    // The stock agent needs its receiver up before the hook load resets it: a trial started right
+    // after the UI came back fails the first SET_BW (the hook is up, the RF is not). Let it settle.
+    log("waiting for the stock receiver to settle…");
+    await wait(20_000);
     // The receiver's run state is kept on /data and survives a trial (a power cycle does not clear
     // it). A stale l1c.cfg tells analog_view the Sparrow2 hook is still loaded, so it skips loading
     // it and rk_analogd talks to a stock receiver: the tune then fails (-3) and the viewer exits. A
