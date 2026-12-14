@@ -37,13 +37,22 @@ adding RAVEN to an installed tinkerglass from this site is planned. Until then t
 tinkerglass and asks to remove it first. Other mods, mod loaders or modified firmware are not
 supported; the flasher detects them and installs nothing.
 
-## Windows: "Unable to claim interface"
+## Turning ADB on (any model, any build)
 
-Turning on ADB goes over the goggles' DUML service interface (**Interface 4**, USB ID `2CA3 0020 04`).
-Chrome and Edge on Windows can only open it with the **WinUSB** driver; DJI Assistant (its
-`device_bulk.inf`) and earlier Zadig use put **libusb-win32** on it, and connecting then fails with
-`claimInterface ... Unable to claim interface`. Fix once with [Zadig](https://zadig.akeo.ie/):
-Options → List All Devices → *BULK Interface (Interface 4)* → WinUSB → Replace Driver, then replug.
+The enable goes over the goggles' DUML service interface (**Interface 4**, USB ID `2CA3 0020 04`).
+The command id is not fixed: it moves between builds and between boots (`0x64` on a Goggles 3
+running `01.00.1600`, `0x65` on another unit on `32055`). A hardcoded id therefore only works on
+one build, so the flasher sends the recorded id first and then sweeps `0x60–0x6f`, treating a USB
+disconnect as the success signal. That is model- and build-independent, so the Goggles N3 and
+Goggles 2 turn ADB on the same way the Goggles 3 does, without a per-model payload.
+
+### Windows: "Unable to claim interface"
+
+On Windows, Chrome and Edge can only open that interface with the **WinUSB** driver; DJI Assistant
+(its `device_bulk.inf`) and earlier Zadig use put **libusb-win32** on it, and connecting then fails
+with `claimInterface ... Unable to claim interface`. Fix once with
+[Zadig](https://zadig.akeo.ie/): Options → List All Devices → *BULK Interface (Interface 4)* →
+WinUSB → Replace Driver, then replug.
 The flasher says this in its error on Windows, and the landing page FAQ explains it. Only needed when
 ADB is still off (once ADB is on, the flasher uses the ADB interface).
 

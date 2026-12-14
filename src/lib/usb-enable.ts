@@ -1,20 +1,40 @@
 // Turn on the goggles' ADB over their USB service lane (DUML), from the browser.
 // After the enable command the goggles re-enumerate with an ADB interface.
-import { enablePlan, parseAll } from "./duml.ts";
+//
+// The enable command id is not statically isolable: it moves between builds and between boots
+// (one Goggles 3 answered 0x64 on 01.00.1600, another answered 0x65 on 32055). A single hardcoded
+// id therefore works on exactly one build, which is why the Goggles N3 (01.00.0900) never turned
+// ADB on. The enabler sweeps the ids toolya sweeps and treats a USB disconnect as the success
+// signal, so it no longer depends on the model or the build.
+import { enableCandidates, enablePlan, parseAll } from "./duml.ts";
 
 export const DJI_VID = 0x2ca3;
 
+/** The goggles' DUML service lane: vendor-specific ff/43/01, bulk OUT 0x04 / IN 0x85. */
+const SERVICE_CLASS = 0xff, SERVICE_SUBCLASS = 0x43, SERVICE_PROTOCOL = 0x01;
+const EP_OUT = 4, EP_IN = 5;
+/** How long to wait, after each candidate, for the goggles to drop off the bus. */
+const DROP_WINDOW_MS = 300;
+/** Budget for the whole sweep, then a short grace period for a late re-enumeration. */
+const SWEEP_BUDGET_MS = 8000;
+const SETTLE_MS = 2000;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The service lane: a vendor interface with bulk OUT 0x04 and bulk IN 0x85. */
 function findLane(d: USBDevice): { iface: number; out: number; in: number } | null {
-  for (const i of d.configuration?.interfaces ?? []) {
+  const hasPair = (i: USBInterface) => {
     const eps = i.alternate.endpoints;
-    const o = eps.find((e) => e.direction === "out" && e.type === "bulk" && e.endpointNumber === 4);
-    const n = eps.find((e) => e.direction === "in" && e.type === "bulk" && e.endpointNumber === 5);
-    if (o && n) return { iface: i.interfaceNumber, out: 4, in: 5 };
-  }
-  return null;
+    return eps.some((e) => e.direction === "out" && e.type === "bulk" && e.endpointNumber === EP_OUT)
+      && eps.some((e) => e.direction === "in" && e.type === "bulk" && e.endpointNumber === EP_IN);
+  };
+  const ifaces = d.configuration?.interfaces ?? [];
+  // Prefer the declared service interface so a composite device cannot send us to a different
+  // pair of endpoints; fall back to the endpoint pair itself on older/odd descriptors.
+  const service = ifaces.find((i) => i.alternates.some((a) =>
+    a.interfaceClass === SERVICE_CLASS && a.interfaceSubclass === SERVICE_SUBCLASS &&
+    a.interfaceProtocol === SERVICE_PROTOCOL) && hasPair(i));
+  const lane = service ?? ifaces.find(hasPair);
+  return lane ? { iface: lane.interfaceNumber, out: EP_OUT, in: EP_IN } : null;
 }
 
 export const hasAdbInterface = (d: USBDevice) =>
@@ -28,6 +48,24 @@ async function drain(d: USBDevice, ep: number, ms: number, log: (s: string) => v
     for (const f of parseAll(new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength)))
       if (f.cmdset === 0 && f.cmd === 1 && f.payload.length > 4) log(`goggles answered (module ${f.sender.toString(16)})`);
   }
+}
+
+/** Listens for this device leaving the bus; `wait(ms)` resolves early when it does. */
+function watchDisconnect(d: USBDevice) {
+  const state = { gone: false };
+  const waiters: (() => void)[] = [];
+  const handler = (ev: USBConnectionEvent) => {
+    if (ev.device !== d) return;
+    state.gone = true;
+    navigator.usb.removeEventListener("disconnect", handler);
+    for (const w of waiters.splice(0)) w();
+  };
+  navigator.usb.addEventListener("disconnect", handler);
+  return {
+    state,
+    stop: () => navigator.usb.removeEventListener("disconnect", handler),
+    wait: (ms: number) => Promise.race([new Promise<void>((r) => waiters.push(r)), sleep(ms)]),
+  };
 }
 
 /** Returns "already" when ADB is on, "enabled" when the goggles went away to come back with ADB. */
@@ -47,23 +85,35 @@ export async function enableAdb(log: (s: string) => void): Promise<"already" | "
       ? `Zadig is not set correctly: on Windows this interface must use the WinUSB driver (DJI Assistant or earlier Zadig use leave libusb-win32 on it). In Zadig choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver. Then unplug the goggles, plug them in and connect again.`
       : `Close DJI Assistant and other programs using the goggles, then try again.`));
   }
-  const gone = new Promise<void>((res) => {
-    const h = (ev: USBConnectionEvent) => { if (ev.device === d) { navigator.usb.removeEventListener("disconnect", h); res(); } };
-    navigator.usb.addEventListener("disconnect", h);
-  });
-  const plan = enablePlan();
-  log("talking to the goggles…");
+
+  const bus = watchDisconnect(d);
+  const started = Date.now();
   try {
-    for (const f of plan.handshake) {
-      await d.transferOut(lane.out, f as BufferSource);
+    log("talking to the goggles…");
+    // Best-effort: a build that ignores a setup frame still accepts the enable.
+    for (const f of enablePlan().handshake) {
+      if (bus.state.gone) break;
+      try { await d.transferOut(lane.out, f as BufferSource); } catch { break; }
       await drain(d, lane.in, 80, log);
     }
-    log("sending the ADB enable…");
-    await d.transferOut(lane.out, plan.enable as BufferSource);
-    await drain(d, lane.in, 250, () => {});
-  } catch { /* the goggles may drop off the bus mid-transfer: that is the enable taking effect */ }
-  const ok = await Promise.race([gone.then(() => true), sleep(8000).then(() => false)]);
-  if (!ok) { await d.close().catch(() => {}); throw new Error("The goggles did not restart their USB. Restart the goggles and try again."); }
+
+    // Sweep the candidate ids; the first one that makes the goggles drop off the bus wins.
+    for (const { cmd, frame } of enableCandidates()) {
+      if (bus.state.gone || Date.now() - started > SWEEP_BUDGET_MS) break;
+      log(`sending the ADB enable (cmd 0x${cmd.toString(16)})…`);
+      try { await d.transferOut(lane.out, frame as BufferSource); }
+      catch { break; }                      // dropped mid-transfer: that is the enable taking effect
+      await Promise.race([bus.wait(DROP_WINDOW_MS), drain(d, lane.in, DROP_WINDOW_MS, () => {})]);
+    }
+    if (!bus.state.gone) await bus.wait(SETTLE_MS);
+  } finally {
+    bus.stop();
+  }
+
+  if (!bus.state.gone) {
+    await d.close().catch(() => {});
+    throw new Error("The goggles did not restart their USB on any known ADB command id. Restart the goggles and try again; if it keeps failing, note the model and firmware shown on the page.");
+  }
   log("goggles restarting their USB with ADB…");
   return "enabled";
 }
