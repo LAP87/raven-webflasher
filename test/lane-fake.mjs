@@ -49,13 +49,20 @@ export function fakeGoggles({ adb = false, name = "zv300 gl Ver.A", firmware = "
       answer(f);
       return {};
     },
+    // WebUSB hands each bulk-IN transfer its data in the order the transfers were
+    // issued: a transfer submitted while the lane is quiet stays in flight and takes
+    // the next bytes the device sends. Model that FIFO, so a caller that abandons a
+    // timed-out read (without cancelling its transfer) is seen to swallow the reply
+    // meant for the next read.
     transferIn() {
-      return inbox.length ? Promise.resolve({ status: "ok", data: inbox.shift() })
-        : new Promise((res, rej) => waiting.push({ res, rej }));
+      return new Promise((res, rej) => { waiting.push({ res, rej }); deliver(); });
     },
   };
+  function deliver() {
+    while (inbox.length && waiting.length) waiting.shift().res({ status: "ok", data: inbox.shift() });
+  }
   function answer(f) {
-    const reply = (payload) => inbox.push(pack({ sender: f.receiver, receiver: f.sender, seq: f.seq, flags: 0xc0, cmdset: f.cmdset, cmd: f.cmd, payload }));
+    const reply = (payload) => { inbox.push(pack({ sender: f.receiver, receiver: f.sender, seq: f.seq, flags: 0xc0, cmdset: f.cmdset, cmd: f.cmd, payload })); deliver(); };
     const i = f.payload[2];
     if (f.cmdset === 0 && f.cmd === 0x01) reply(version(name));
     else if (f.cmdset === 0 && f.cmd === 0x51) reply(Uint8Array.of(0, 0x12, ...enc.encode("SERIALEXAMPLE01")));
