@@ -60,7 +60,10 @@ export class GogglesAdb {
   /** Run a shell command; returns its output and exit code. */
   async sh(cmd: string): Promise<Shell> {
     const mark = "__RAVEN_RC=";
-    const t = await this.adb.subprocess.noneProtocol.spawnWaitText(`${cmd}; echo ${mark}$?`);
+    // A command whose last job is backgrounded ends with `&`; appending `;` there is a syntax
+    // error ("unexpected ';'"), so start the exit-code echo on a new line in that case.
+    const sep = /&\s*$/.test(cmd) ? "\n" : "; ";
+    const t = await this.adb.subprocess.noneProtocol.spawnWaitText(`${cmd}${sep}echo ${mark}$?`);
     const i = t.lastIndexOf(mark);
     if (i < 0) return { out: t, code: -1 };
     return { out: t.slice(0, i), code: Number(t.slice(i + mark.length).trim()) };
