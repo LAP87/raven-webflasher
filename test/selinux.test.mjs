@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readSelinux, SELINUX_QUERY, selinuxDetails, selinuxSummary } from "../src/lib/selinux.ts";
+import { prepareN3Selinux, readSelinux, SELINUX_QUERY, N3_SETENFORCE, selinuxDetails, selinuxSummary } from "../src/lib/selinux.ts";
 import { RealGoggles } from "../src/lib/goggles.ts";
 import { IDENTITY_QUERY } from "../src/lib/models.ts";
 
@@ -50,7 +50,9 @@ test("N3 blocked state exposes diagnostics; failed preflight stops before upload
     } });
     const state = await g.state();
     assert.equal(state.permissive, false);
-    assert.deepEqual(state.selinux, { mode, code, out });
+    assert.deepEqual(state.selinux, { mode, code, out,
+      ...(mode === "Enforcing" ? { preparation: { code: 0, out: "" } } : {}),
+    });
     calls.length = 0;
     const steps = [];
     await assert.rejects(g.run({}, { step: s => steps.push(s) }), error => {
@@ -61,4 +63,57 @@ test("N3 blocked state exposes diagnostics; failed preflight stops before upload
     assert.deepEqual(steps, ["check"]);
     assert.deepEqual(calls, [SELINUX_QUERY]);
   }
+});
+
+test("N3 with existing ADB prepares SELinux and verifies readback", async () => {
+  const calls = [];
+  let mode = "Enforcing";
+  const g = new RealGoggles();
+  g.need = () => ({ sh: async cmd => {
+    calls.push(cmd);
+    if (cmd === IDENTITY_QUERY) return { code: 0, out: "e3t_zv300\ne3t\n29024\n\n" };
+    if (cmd === SELINUX_QUERY) return { code: 0, out: mode };
+    if (cmd === N3_SETENFORCE) { mode = "Permissive"; return { code: 0, out: "" }; }
+    return { code: 0, out: "" };
+  } });
+  g.enable = () => { throw new Error("must not need USB enable"); };
+  const state = await g.state();
+  assert.equal(state.permissive, true);
+  assert.equal(state.selinux.mode, "Permissive");
+  assert.deepEqual(calls.slice(0, 4), [IDENTITY_QUERY, SELINUX_QUERY, N3_SETENFORCE, SELINUX_QUERY]);
+  assert.match(selinuxDetails(state.selinux), /before preparation: Enforcing/);
+  calls.length = 0;
+  await g.state();
+  assert.ok(!calls.includes(N3_SETENFORCE), "already permissive needs no preparation");
+});
+
+test("N3 preparation needs confirmed Enforcing and never trusts command success alone", async () => {
+  for (const out of ["Permissive", "Disabled", "Permission denied", ""]) {
+    const calls = [];
+    await prepareN3Selinux(async cmd => { calls.push(cmd); return { code: 0, out }; });
+    assert.deepEqual(calls, [SELINUX_QUERY]);
+  }
+  for (const result of [{ code: 0, out: "" }, { code: 1, out: "Permission denied" }, new Error("USB disconnected")]) {
+    const calls = [];
+    const check = await prepareN3Selinux(async cmd => {
+      calls.push(cmd);
+      if (cmd === SELINUX_QUERY) return { code: 0, out: "Enforcing" };
+      if (result instanceof Error) throw result;
+      return result;
+    });
+    assert.equal(check.mode, "Enforcing");
+    assert.deepEqual(calls, [SELINUX_QUERY, N3_SETENFORCE, SELINUX_QUERY]);
+    assert.ok(selinuxDetails(check).includes(result instanceof Error ? result.message : result.out || "(empty)"));
+  }
+});
+
+test("unsupported N3 firmware exits before SELinux preparation", async () => {
+  const calls = [];
+  const g = new RealGoggles();
+  g.need = () => ({ sh: async cmd => {
+    calls.push(cmd);
+    return { code: 0, out: "e3t_zv300\ne3t\nunsupported\n\n" };
+  } });
+  assert.equal((await g.state()).permissive, false);
+  assert.deepEqual(calls, [IDENTITY_QUERY]);
 });

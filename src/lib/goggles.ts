@@ -11,7 +11,7 @@ import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
 import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
 import { PROBE, RAVEN, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
-import { readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
+import { prepareN3Selinux, readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
 
 export type Step = "check" | "prepare" | "upload" | "commit" | "start" | "health" | "finish";
 
@@ -160,7 +160,8 @@ export class RealGoggles implements Goggles {
   }
 
   private async selinuxMode(): Promise<SelinuxCheck["mode"]> {
-    this.lastSelinux = await readSelinux((cmd) => this.need().sh(cmd));
+    const preparation = this.lastSelinux?.preparation;
+    this.lastSelinux = { ...await readSelinux((cmd) => this.need().sh(cmd)), ...(preparation ? { preparation } : {}) };
     return this.lastSelinux.mode;
   }
 
@@ -184,11 +185,16 @@ export class RealGoggles implements Goggles {
     const id = identify(response.code === 0 ? response.out : "");
     if ((id.model !== "G3" && id.model !== "N3") || !id.firmwareOk) return detectionOnly(id);
     const { firmwareOk } = id;
-    // The G3's adb-root shell cannot setenforce, so makePermissive pokes the kernel enforce word
-    // (fw 01.00.1600 addresses only). The N3 has no such addresses here and does not need them:
-    // its enable already ran `setenforce 0` inside the dji_services RCE (duml.ts), so just read
-    // back the mode. Running the G3 devmem probe on an N3 would read unrelated physical addresses.
-    const permissive = id.model === "G3" ? await this.makePermissive() : (await this.selinuxMode()) === "Permissive";
+    // An existing N3 ADB connection skips USB enable and its SELinux preparation.
+    // Try the normal shell command on supported N3 firmware, then verify the mode.
+    // The G3 keeps its own firmware-specific preparation.
+    let permissive: boolean;
+    if (id.model === "N3") {
+      this.lastSelinux = await prepareN3Selinux((cmd) => dev.sh(cmd));
+      permissive = this.lastSelinux.mode === "Permissive";
+    } else {
+      permissive = await this.makePermissive();
+    }
     const probe = parseProbe((await dev.sh(PROBE)).out);
     const mode = classify(probe);
     const s = probe.raven.status;
