@@ -2,12 +2,19 @@ import type { Shell } from "./adb.ts";
 
 export const SELINUX_QUERY = "getenforce 2>&1 || cat /sys/fs/selinux/enforce 2>&1";
 export const N3_SETENFORCE = "setenforce 0 2>&1";
+export const SHELL_ID = "id 2>&1";
+export const SHELL_CONTEXT = "id -Z 2>&1";
+interface CommandResult { code: number | null; out: string; error?: string }
 export interface SelinuxCheck {
   mode: "Permissive" | "Enforcing" | "Disabled" | "unknown";
   code: number | null;
   out: string;
   error?: string;
-  preparation?: { code: number | null; out: string; error?: string };
+  preparation?: CommandResult & {
+    before: { mode: SelinuxCheck["mode"]; code: number | null; out: string };
+    identity: CommandResult;
+    context: CommandResult;
+  };
 }
 
 /** Read-only observation. A denied or failed query cannot establish the mode. */
@@ -29,13 +36,16 @@ export async function readSelinux(sh: (cmd: string) => Promise<Shell>): Promise<
 /** Use the normal administrative command; only readback establishes success. */
 export async function prepareN3Selinux(sh: (cmd: string) => Promise<Shell>): Promise<SelinuxCheck> {
   const before = await readSelinux(sh);
-  if (before.mode !== "Enforcing") return before;
-  let preparation: NonNullable<SelinuxCheck["preparation"]>;
-  try {
-    preparation = await sh(N3_SETENFORCE);
-  } catch (e) {
-    preparation = { code: null, out: "", error: e instanceof Error ? e.message : String(e) };
-  }
+  const denied = before.mode === "unknown" && !before.error && before.code !== null && before.code >= 0
+    && /permission denied/i.test(before.out);
+  if (before.mode !== "Enforcing" && !denied) return before;
+  const capture = async (cmd: string): Promise<CommandResult> => {
+    try { return await sh(cmd); }
+    catch (e) { return { code: null, out: "", error: e instanceof Error ? e.message : String(e) }; }
+  };
+  const identity = await capture(SHELL_ID);
+  const context = await capture(SHELL_CONTEXT);
+  const preparation = { ...await capture(N3_SETENFORCE), before, identity, context };
   return { ...await readSelinux(sh), preparation };
 }
 
@@ -53,11 +63,24 @@ export function selinuxDetails(check: SelinuxCheck): string {
     `Output: ${check.out || "(empty)"}`,
     ...(check.error ? [`Query error: ${check.error}`] : []),
     ...(check.preparation ? [
-      "N3 SELinux before preparation: Enforcing",
+      `N3 SELinux before preparation: ${check.preparation.before.mode}`,
+      `Initial query exit code: ${check.preparation.before.code ?? "unavailable"}`,
+      `Initial query output: ${check.preparation.before.out || "(empty)"}`,
+      ...commandDetails("Shell identity", SHELL_ID, check.preparation.identity),
+      ...commandDetails("Shell context", SHELL_CONTEXT, check.preparation.context),
       `Preparation command: ${N3_SETENFORCE}`,
       `Preparation exit code: ${check.preparation.code ?? "unavailable"}`,
       `Preparation output: ${check.preparation.out || "(empty)"}`,
       ...(check.preparation.error ? [`Preparation error: ${check.preparation.error}`] : []),
     ] : []),
   ].join("\n");
+}
+
+function commandDetails(label: string, command: string, result: CommandResult): string[] {
+  return [
+    `${label} command: ${command}`,
+    `${label} exit code: ${result.code ?? "unavailable"}`,
+    `${label} output: ${result.out || "(empty)"}`,
+    ...(result.error ? [`${label} error: ${result.error}`] : []),
+  ];
 }
