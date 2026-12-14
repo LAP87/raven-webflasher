@@ -3,7 +3,7 @@
 // Two routes, one per model, and the lane's own answers to the handshake say which model it is
 // before ADB is on: the G3 takes a service command, the N3 (firmware 01.00.0900 only) its
 // stock log export (duml.ts).
-import { blackboxPlan, enablePlan, parseAll, type Parsed } from "./duml.ts";
+import { blackboxPlan, enableCandidates, enablePlan, parseAll, type Parsed } from "./duml.ts";
 import { identifyLane, models, type Route } from "./models.ts";
 
 export const DJI_VID = 0x2ca3;
@@ -144,10 +144,17 @@ export async function enableAdb(log: (s: string) => void, o: EnableOpts): Promis
     log(models[model].name + (reported.firmware ? `, firmware ${reported.firmware}` : ""));
     if (model === "N3") await n3(read, out, reported.firmware, log);
     else {
-      // as recorded from a working enable: the command, then a moment of listening
-      log("sending the ADB enable…");
-      try { await out(plan.enable); await listen(read, 250); }
-      catch { /* the goggles may drop off the bus mid-transfer: the enable taking effect */ }
+      // The service enable id is not statically isolable: it moves between builds and between
+      // boots (0x64 on a G3 running 01.00.1600, 0x65 on another unit on 32055). Sweep the ids
+      // toolya sweeps, recorded id first, and let the USB disconnect be the success signal.
+      const started = Date.now();
+      for (const { cmd, frame } of enableCandidates()) {
+        if (Date.now() - started > 6000) break;
+        log(`sending the ADB enable (cmd 0x${hex(cmd)})…`);
+        try { await out(frame); await listen(read, 250); }
+        catch { break; }   // the goggles may drop off the bus mid-transfer: the enable taking effect
+        if (await Promise.race([gone.then(() => true), sleep(200).then(() => false)])) break;
+      }
     }
     if (!(await Promise.race([gone.then(() => true), sleep(8000).then(() => false)]))) {
       const reply = model === "N3" ? await answer(read, 300, 0x19, 0x31).catch(() => undefined) : undefined;

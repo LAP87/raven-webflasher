@@ -60,9 +60,36 @@ export function parseAll(buf: Uint8Array): Parsed[] {
 const PC = 0x2a;   // our address on the lane
 const u8 = (...b: number[]) => new Uint8Array(b);
 
+/** The command id recorded on the Goggles 3 (firmware 01.00.1600). */
+export const ADB_CMD_ID = 0x64;
+/** The sweep toolya uses: the id is not statically isolable and moves between builds and boots,
+ *  so the enabler tries a range and treats a USB disconnect as the success signal. */
+export const ADB_CMD_SWEEP: readonly [number, number] = [0x60, 0x6f];
+
+/** One ADB enable frame: cmdset 0x07, payload 01, to the goggles' system module 0x1b. */
+export function enableFrame(cmd: number, seq = 10001): Uint8Array {
+  return pack({ sender: PC, receiver: 0x1b, seq, flags: 0x40, cmdset: 0x07, cmd, payload: u8(0x01) });
+}
+
+export interface Candidate { cmd: number; frame: Uint8Array }
+
+/** Candidate enable ids in sweep order: ADB_CMD_ID first (the fast path on the G3), then the
+ *  whole range. A build that answers the recorded id costs one frame; any other build is found
+ *  by the sweep, which is what makes this model- and build-independent. */
+export function enableCandidates(
+  from: number = ADB_CMD_SWEEP[0],
+  to: number = ADB_CMD_SWEEP[1],
+  first: number = ADB_CMD_ID,
+): Candidate[] {
+  const ids: number[] = [];
+  if (first >= from && first <= to) ids.push(first);
+  for (let id = from; id <= to; id++) if (id !== first) ids.push(id);
+  return ids.map((cmd) => ({ cmd, frame: enableFrame(cmd) }));
+}
+
 /** The handshake the goggles expect before a service command: version query, link setup, and
- *  the module status reads; then the ADB enable itself (cmdset 0x07, cmd 0x64, payload 01, to
- *  the goggles' system module 0x1b; the command id for firmware 01.00.1600). */
+ *  the module status reads; then the ADB enable itself for `adbCmd` (default: the recorded
+ *  Goggles 3 id — use enableCandidates() when the build is not known). */
 export function enablePlan(adbCmd = 0x64): { handshake: Uint8Array[]; enable: Uint8Array } {
   let seq = 10000;
   const hs: Uint8Array[] = [
@@ -73,7 +100,7 @@ export function enablePlan(adbCmd = 0x64): { handshake: Uint8Array[]; enable: Ui
   ];
   for (let i = 0; i < 24; i++)
     hs.push(pack({ sender: PC, receiver: 0xbc, seq: seq++, flags: 0x40, cmdset: 0x00, cmd: 0x4f, payload: u8(1, 0, i, 0, 0, 0xe8, 3, 0, 0) }));
-  const enable = pack({ sender: PC, receiver: 0x1b, seq: 10001, flags: 0x40, cmdset: 0x07, cmd: adbCmd, payload: u8(0x01) });
+  const enable = enableFrame(adbCmd);
   return { handshake: hs, enable };
 }
 

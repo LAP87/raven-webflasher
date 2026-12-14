@@ -70,8 +70,11 @@ document the upgrade module serves in chunks (`00/4f`: `<device id="zv300"><firm
 formal="01.00.0900"/>`). The model is detected automatically from these answers; the page sends no
 route by hand.
 
-- **G3:** one service command to module `0x1b` (cmdset `0x07`, cmd `0x64`, payload `01`). It does
-  nothing on an N3.
+- **G3:** service commands to module `0x1b` (cmdset `0x07`, payload `01`). The command id is not
+  fixed: it moves between builds and between boots (`0x64` on `01.00.1600`, `0x65` on another unit
+  running `32055`), so the flasher sends `0x64` first and then sweeps `0x60–0x6f`, stopping when the
+  goggles leave the bus. That keeps the recorded fast path to one frame and still enables a build
+  that answers a different id. None of it does anything on an N3.
 - **N3, firmware 01.00.0900 only:** `dji_blackbox` (module `0x5d`, answers sender `0x0a` only) runs
   its client string unquoted in a root shell (`busybox df | grep <string>`;
   [CVE-2026-133716](https://nvd.nist.gov/vuln/detail/CVE-2026-133716)). The DUML vector — sender

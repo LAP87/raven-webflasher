@@ -146,6 +146,20 @@ test("a reply is not lost after a quiet read: the lane reader keeps one transfer
   assert.ok(!log.some((s) => /did not answer/.test(s)));
 });
 
+test("G3 on another build: the recorded id is tried first, then the sweep finds the real one", async (t) => {
+  // The enable id moves between builds and boots (0x64 on 01.00.1600, 0x65 on another unit
+  // running 32055). A build that ignores the recorded id must still be enabled.
+  const g = fakeGoggles({ ...G3, onEnable: (f, reply, drop) => { if (f.cmd === 0x65) drop(); } }), log = [];
+  assert.equal(await run(t, enable(g, undefined, (s) => log.push(s))), "enabled");
+  const ids = g.sent.slice(HANDSHAKE).map((f) => f.cmd);
+  assert.equal(ids[0], 0x64, "the recorded id costs one frame first");
+  assert.equal(ids.at(-1), 0x65, "the sweep stops at the id the build answers");
+  assert.deepEqual([...ids].sort((a, b) => a - b), [0x60, 0x61, 0x62, 0x63, 0x64, 0x65],
+    "only ids up to the answering one are sent, each once");
+  assert.ok(log.some((s) => s.includes("cmd 0x65")), "the console names the id that worked");
+  assert.equal(g.handlers.size, 0);
+});
+
 test("what the packer sends for the log export is the recorded wire format", () => {
   // the Python reference (OpenDJI tools/duml/duml/frame.py): CRCs bit by bit, byte-exact against toolya's vector
   const ref = (seq, s) => {
