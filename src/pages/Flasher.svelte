@@ -1,15 +1,18 @@
 <script lang="ts">
   import { compareVersions } from "../lib/version.ts";
   import { fetchBuilds, loadBuild, type Build, type Bundle } from "../lib/builds.ts";
-  import { makeGoggles, SUPPORTED_FIRMWARE, type GogState, type MockKind, type Step } from "../lib/goggles.ts";
+  import { makeGoggles, type GogState, type Step } from "../lib/goggles.ts";
+  import { models, compatible } from "../lib/models.ts";
+  import N3Feedback from "../components/N3Feedback.svelte";
   import { mockBuilds, mockLoad } from "../lib/mock.ts";
   import GoggleStatus, { type Status } from "../components/GoggleStatus.svelte";
+  import { selinuxDetails, selinuxSummary } from "../lib/selinux.ts";
 
   const q = new URLSearchParams(location.search);
   const mock = q.has("mock");
   // ?mock=installed / ?mock=tinkerglass: pretend goggles with RAVEN on them / with tinkerglass
   const mk = q.get("mock");
-  const gog = makeGoggles(mock, (mk === "installed" || mk === "tinkerglass" ? mk : "clean") as MockKind);
+  const gog = makeGoggles(mock, mk === "installed" || mk === "tinkerglass" || mk === "n3" ? mk : "clean");
 
   type Screen = "connect" | "pick" | "install" | "done";
   let screen = $state<Screen>("connect");
@@ -20,6 +23,7 @@
   let showTest = $state(false);
   let selId = $state<string | null>(null);
   let bootStart = $state(true);
+  let trace = $state<string[]>([]);
 
   // the running (or last) install
   type Phase = "download" | "upload" | "start" | "finish";
@@ -29,12 +33,15 @@
 
   const usb = typeof navigator !== "undefined" && "usb" in navigator;
   // only builds with a standalone package (RAVEN with its own runtime) can be installed here
-  const visible = $derived(builds.filter((b) => (showTest || b.channel !== "test") && !!b.standalone));
+  const matching = $derived(builds.filter((b) => st && compatible(st, b)));
+  const visible = $derived(matching.filter((b) => showTest || b.channel !== "test"));
+  // G3 and N3 (on their tested firmware) install; anything else is a read-only compatibility check
+  const detectionOnly = $derived(st && ((st.model !== "G3" && st.model !== "N3") || !st.firmwareOk));
   const sel = $derived(visible.find((b) => b.id === selId) ?? null);
   const blocked = $derived(!st ? "not connected"
     : st.mode.route === "blocked" ? st.mode.reason
-    : !st.firmwareOk ? `firmware ${st.firmware}: RAVEN needs ${SUPPORTED_FIRMWARE.join(" or ")}`
-    : !st.permissive ? "SELinux stayed enforcing: reconnect, or restart the goggles and connect again"
+    : detectionOnly ? "No installation available for this device."
+    : !st.ready ? (st.readyReason ?? selinuxSummary(st.selinux))
     : "");
 
   function isOn(b: Build) { return !!st?.raven && st.raven === b.mod_version; }
@@ -61,15 +68,24 @@
 
   async function refresh() {
     st = await gog.state();
-    builds = mock ? mockBuilds : await fetchBuilds();
+    builds = st.mode.route === "blocked" ? [] : mock ? mockBuilds : await fetchBuilds();
     ensureSelection();
   }
 
-  const connect = () => guard("Connecting…", async () => { await gog.connect((s) => (busy = s)); await refresh(); screen = "pick"; });
+  // what turning ADB on is doing; kept after an error, to show where it stopped
+  const note = (s: string) => { busy = s; trace = [...trace.slice(-200), s]; };
+  const back = () => { st = null; error = ""; trace = []; screen = "connect"; };
+  // One button: pick the goggles, auto-detect the model (G3 or N3), turn ADB on when it is off,
+  // then read the state. A G3 on the tested firmware lands on the build picker; an N3, an unknown
+  // model or untested firmware lands on the detection-only card. No model is chosen by hand.
+  const connect = () => guard("Connecting…", async () => {
+    trace = [];
+    await gog.connect(note, "auto"); await refresh(); screen = "pick";
+  });
 
   async function start(target: "ram" | "vendor") {
     const b = sel;
-    if (!b || !st) return;
+    if (!b || !st || !compatible(st, b)) return;
     // the checker decides; a blocked one installs nothing (buttons are off then too)
     if (st.mode.route === "blocked") { error = `${st.mode.reason} Nothing was installed.`; return; }
     run = { build: b, target, remove: false, phase: "download", pct: 0, log: [] };
@@ -121,7 +137,15 @@
   const toggleBoot = () => guard("Changing start at power-on…", async () => { await gog.setBootStart(!st?.bootStart); await refresh(); });
 
   const leaveRam = () => guard("Ending the RAM try…", async () => { await gog.leaveRam(); await refresh(); });
-  const copyLog = () => navigator.clipboard.writeText(run?.log.join("\n") ?? "");
+  const diagnosticLog = () => [
+    ...(st ? [`Model: ${st.model}`, `Firmware: ${st.firmware}`, `Firmware supported: ${st.firmwareOk}`] : []),
+    "Connection:", ...trace,
+    ...(st?.selinux ? [selinuxDetails(st.selinux)] : []),
+  ].join("\n");
+  const copyDiagnostics = () => guard("Copying diagnostics…", async () => { await navigator.clipboard.writeText(diagnosticLog()); });
+  const copyLog = () => guard("Copying log…", async () => {
+    await navigator.clipboard.writeText([diagnosticLog(), ...(run?.log ?? [])].join("\n"));
+  });
 
   const PHASES: { id: Phase; label: (t: "ram" | "vendor") => string }[] = [
     { id: "download", label: () => "Download and check build" },
@@ -144,8 +168,13 @@
     }
     if (screen === "done" && run) {
       return run.ok
-        ? { kind: "ok", title: run.remove ? "RAVEN removed" : "Ready to fly", sub: run.remove ? "Back to stock digital." : "Select Aircraft → ANALOG" }
+        ? { kind: "ok", title: run.remove ? "RAVEN removed" : "Ready to fly", sub: run.remove ? "Back to stock digital." : st?.model === "N3" ? "Analog is live on VIDEO0" : "Select Aircraft → ANALOG" }
         : { kind: "fail", title: run.rolledBack ? "Rolled back" : "That did not work", sub: run.rolledBack ? "Your previous version is back." : "The log on the left says why." };
+    }
+    if (st && detectionOnly) {
+      return { kind: "ready", detectionOnly: true, rows: [
+        ["Model", st.model], ["Firmware", st.firmware], ["Mode", "Detection only"],
+      ] };
     }
     if (st) {
       return { kind: "ready", rows: [
@@ -165,11 +194,11 @@
   <div class="bar">
   <div class="status">
     {#if mock}<span class="mock">Demo mode</span>{/if}
-    {#if st}<span><i class="dot"></i>Goggles 3 · {st.firmware}</span>{:else}<span><i class="dot off"></i>No goggles connected</span>{/if}
+    {#if st}<span><i class="dot"></i>{st.model === "Unknown" ? "Unknown goggles" : st.model + " · " + models[st.model].stage} · {st.firmware}</span>{:else}<span><i class="dot off"></i>No goggles connected</span>{/if}
   </div>
 
   <nav class="steps">
-    {#each ["Connect", "Pick a build", "Install"] as label, i}
+    {#each detectionOnly ? ["Connect", "Compatibility"] : ["Connect", "Pick a build", "Install"] as label, i}
       <div class="step" class:on={i === stepNo} class:done={i < stepNo}><b>{i < stepNo ? "✓" : i + 1}</b>{label}</div>
     {/each}
   </nav>
@@ -182,18 +211,36 @@
         <div class="copy">
           <p class="kicker">RAVEN Flasher</p>
           <h1>Install RAVEN<br /><span>from your browser.</span></h1>
-          <p class="lead">Plug the goggles in with USB-C, power them on, then connect.</p>
-          {#if !usb}
+          <p class="lead">Connect over USB-C and power on your goggles. The flasher reads the model and firmware over ADB, and turns ADB on first when it is off.</p>
+          {#if !usb && !mock}
             <div class="msg warn">This browser has no WebUSB. Open this page in Chrome or Edge on a computer.</div>
           {:else}
-            <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
+            <div class="connect-actions">
+              <button class="btn red big" onclick={connect} disabled={!!busy}>{busy || "Connect goggles"}</button>
+            </div>
+            <p class="about">The flasher tells a Goggles 3 from a Goggles N3 by the goggles' own answers over USB, then does the rest on its own. With ADB off it turns on root ADB until the next restart; on N3 {models.N3.firmware} that goes through a bug in the stock log export.</p>
+            {#if trace.length}
+              <div class="trace" aria-live="polite">{#each trace as line}<span>{line}</span>{/each}</div>
+            {/if}
           {/if}
-          <div class="check"><span>Goggles 3, stock firmware 01.00.1600</span><span>Fully stock goggles: RAVEN brings its own runtime</span><span>Try it in RAM first</span><span>Nothing is written until you choose</span></div>
-          <div class="msg support">Supported for now: fully stock goggles. tinkerglass isn't supported yet (coming later): remove it first. Other mods, loaders or modified firmware are not supported: the flasher checks and installs nothing next to them.</div>
+          <div class="check">
+            <span>G3 Beta · {models.G3.firmware} · RAM trial or install</span>
+            <span>N3 Early Alpha · {models.N3.firmware} only · RAM only (bring-up)</span>
+          </div>
+          <div class="msg support">Use stock firmware. Remove tinkerglass and other mods before installing RAVEN on G3.</div>
           <div class="msg n3"><p class="n3-head"><b>Goggles N3</b><span class="pill test">In development</span></p>The tooling is still under development. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself.</div>
         </div>
       </section>
 
+    {:else if screen === "pick" && st && detectionOnly && st.mode.route === "blocked"}
+      <section class="col detection enter">
+        {#if st.model === "N3"}<N3Feedback />{/if}
+        <div class="card noloader">
+          <h3>{st.model === "Unknown" ? "Model unconfirmed" : "Detection only"}</h3>
+          <p>{st.mode.reason}</p>
+          <button class="btn" onclick={back}>Back to connection</button>
+        </div>
+      </section>
     {:else if screen === "pick" && st}
       <section class="col enter">
         <div class="card dev">
@@ -209,14 +256,29 @@
           </div>
         {:else}
           <div class="route alone">
-            <b>{st.raven ? "RAVEN is on these goggles" : "Installs standalone"}</b>
-            <span>{st.raven
+            <b>{st.model === "N3" ? (st.raven ? "RAVEN is running from RAM" : "Runs from RAM") : st.raven ? "RAVEN is on these goggles" : "Installs standalone"}</b>
+            <span>{st.model === "N3"
+              ? "On the N3 RAVEN runs the analog receiver from RAM: it is staged on /data and started over ADB, draws its own view on VIDEO0 (no entry in DJI's menu), and leaves nothing behind after a reboot."
+              : st.raven
               ? "Install another build over it, or manage it below. Only ANALOG is added to Select Aircraft."
               : "RAVEN brings its own small runtime: nothing else is needed. It adds one entry to the goggles: ANALOG in Select Aircraft."}</span>
           </div>
           {#if st.mode.note}<div class="msg">{st.mode.note}</div>{/if}
-          <div class="msg warn">Don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. RAVEN is built for 01.00.1600 only: on any other firmware it does not work (the goggles then start stock). Remove RAVEN first if you must change firmware.</div>
+          {#if st.model === "N3"}<div class="msg warn">N3 support is Early Alpha. RAVEN runs from RAM only: nothing is written to the goggles and SELinux is never touched, so a reboot returns them fully to stock. There is no entry in DJI's menu — the analog view comes up on its own, and its 5D controls drive scan and channel. Only firmware {models.N3.firmware} is supported.</div>{/if}
+          <div class="msg warn">Don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. {st.model} support requires {st.model === "N3" ? models.N3.firmware : models.G3.firmware}. Remove RAVEN first if you must change firmware.</div>
           {#if blocked}<div class="msg warn">{blocked}</div>{/if}
+        {/if}
+        {#if st.selinux}
+          <div class="card manage">
+            <details open={!st.ready}>
+              <summary>Connection and SELinux diagnostics</summary>
+              <pre class="log">{diagnosticLog()}</pre>
+            </details>
+            <button class="row" onclick={copyDiagnostics} disabled={!!busy}>Copy diagnostics<span class="chev">›</span></button>
+            {#if !st.ready}
+              <button class="row" onclick={() => guard("Checking…", refresh)} disabled={!!busy}>Check again<span class="chev">›</span></button>
+            {/if}
+          </div>
         {/if}
         {#if st.ram}
           <div class="msg">A RAM try is running. A reboot ends it, or <button class="link inline" onclick={leaveRam} disabled={!!busy}>end it now</button>.</div>
@@ -241,13 +303,17 @@
               {/each}
             </select>
           {:else}
-            <div class="row empty">{builds.some((b) => b.standalone) ? "Only test builds are available." : "No standalone builds published yet."}</div>
+            <div class="row empty">{matching.length ? "Only test builds are available." : "No compatible builds for this model and firmware."}</div>
           {/if}
         </div>
         {#if sel}<p class="notes">{#each sel.notes.split("\n") as n}<span>{n}</span>{/each}</p>{/if}
         <div class="btns">
-          <button class="btn" onclick={() => start("ram")} disabled={!sel || !!blocked || !!busy}>Try in RAM<small>gone after a reboot</small></button>
-          <button class="btn red" onclick={() => start("vendor")} disabled={!sel || !!blocked || !!busy}>{primaryLabel(sel)}<small>stays after a reboot</small></button>
+          {#if st.model === "N3"}
+            <button class="btn red" onclick={() => start("ram")} disabled={!sel || !!blocked || !!busy}>{sel && isOn(sel) ? "Restart analog (RAM)" : "Start analog (RAM)"}<small>runs from RAM · gone after a reboot</small></button>
+          {:else}
+            <button class="btn" onclick={() => start("ram")} disabled={!sel || !!blocked || !!busy}>Try in RAM<small>gone after a reboot</small></button>
+            <button class="btn red" onclick={() => start("vendor")} disabled={!sel || !!blocked || !!busy}>{primaryLabel(sel)}<small>stays after a reboot</small></button>
+          {/if}
         </div>
         <div class="opts">
           {#if st.bootStartPossible}<label><input type="checkbox" bind:checked={bootStart} /> Start RAVEN at every boot</label>{/if}
@@ -275,8 +341,8 @@
           <div class="result" class:bad={!run.ok}>
             <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
               : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
-            <p>{run.ok ? (run.remove ? "The stock UI is running. Restart the goggles once (off and on) to finish: that also returns the radio fully to stock." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
-              : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG. Don't upgrade or downgrade the DJI firmware from now on: RAVEN only works on 01.00.1600.`)
+            <p>{run.ok ? (run.remove ? "The stock UI is running. Restart the goggles once (off and on) to finish: that also returns the radio fully to stock." : run.target === "ram" ? (st?.model === "N3" ? "Analog is running on VIDEO0 now — use the goggles' 5D to scan and pick a channel. A reboot ends it and returns the goggles to stock." : "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had.")
+              : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG.${st?.model === "N3" ? " N3 is bring-up: it may not show a picture yet, and it does not start at power-on." : ""} Don't upgrade or downgrade the DJI firmware from now on: ${st?.model === "N3" ? "N3" : "G3"} support requires ${st?.model === "N3" ? models.N3.firmware : models.G3.firmware}.`)
               : run.error ?? ""}</p>
           </div>
         {/if}
@@ -313,6 +379,9 @@
 </div>
 
 <style>
+  .connect-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .about{color:var(--faint);font-size:13px;line-height:1.5;margin-top:18px;max-width:520px}
+  .trace{display:flex;flex-direction:column;gap:2px;margin-top:12px;font:12.5px/1.5 ui-monospace,Consolas,monospace;color:var(--faint)}
   .flasher{position:relative;padding-bottom:64px;isolation:isolate}
   .backdrop{position:fixed;inset:0;z-index:-1;background:url(/feed.webp) center/cover;filter:blur(18px) brightness(.32) saturate(1.2);transform:scale(1.08)}
   .backdrop:after{content:"";position:absolute;inset:0;background:radial-gradient(800px 420px at 18% 20%,rgba(237,1,1,.16),transparent 70%),linear-gradient(180deg,rgba(7,9,12,.35),rgba(7,9,12,.85))}
@@ -327,6 +396,7 @@
   .noloader h3{font-size:19px;color:var(--warn)}
   .noloader p{color:var(--muted);font-size:15px;line-height:1.55;margin:10px 0 18px}
   .noloader .btn{width:100%}
+  .detection{display:grid;gap:16px}
   .route{display:flex;flex-direction:column;gap:4px;background:rgba(16,20,25,.78);backdrop-filter:blur(14px);border:1px solid var(--line);border-left:4px solid var(--lock);border-radius:12px;padding:14px 18px;margin-bottom:16px}
   .route.alone{border-left-color:var(--red)}
   .route b{font-size:16px}
@@ -372,6 +442,7 @@
   .sw.on i{transform:translateX(20px)}
   .sw-row{padding-top:10px;padding-bottom:10px}
   .manage .row .chev:first-child,.manage .row>.chev{margin-left:auto}
+  .manage summary{padding:18px 24px;cursor:pointer;color:var(--muted)}
   .manage .row .m+.chev{margin-left:14px}
   .pill{font-size:11px;font-weight:700;letter-spacing:.07em;padding:4px 9px;border-radius:99px;margin-left:12px;text-transform:uppercase}
   .pill.stable{background:rgba(53,208,127,.14);color:var(--lock)}
@@ -421,7 +492,7 @@
   .st .i{width:26px;font-weight:700}
   .st.ok .i{color:var(--lock)}.st.failed .i,.st.run .i{color:var(--red)}.st.wait{color:var(--faint)}
   .st .m{margin-left:auto;color:var(--muted);font-size:14px}
-  .log{font:12.5px/1.6 ui-monospace,Consolas,monospace;color:var(--faint);padding:14px 24px;border-top:1px solid var(--line);min-height:96px;white-space:pre-wrap;margin:0}
+  .log{font:12.5px/1.6 ui-monospace,Consolas,monospace;color:var(--faint);padding:14px 24px;border-top:1px solid var(--line);min-height:96px;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
   .result{text-align:center;margin:10px 0 28px}
   .result h1{font-size:28px}
   .result p{color:var(--muted);font-size:17px;margin-top:12px}
