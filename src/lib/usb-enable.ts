@@ -10,6 +10,16 @@ export const DJI_VID = 0x2ca3;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const onWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent ?? "");
+
+// Windows: the goggles' service interface must be on the WinUSB driver (DJI Assistant or an earlier
+// Zadig use can leave libusb-win32 on it, which Chrome/Edge cannot open). The literal "Interface 4"
+// is what makes the flasher page show the Zadig link next to the error.
+const ZADIG = `On Windows the goggles' service interface must use the WinUSB driver (DJI Assistant or an earlier Zadig use can leave libusb-win32 on it): in Zadig (zadig.akeo.ie) choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver, then unplug the goggles, plug them in and connect again.`;
+
+// Anything else that holds the goggles' USB keeps the flasher from talking to them.
+const OTHER_PROGRAMS = "Also check that nothing else is holding the goggles: close DJI Assistant, and stop any running ADB server (run `adb kill-server`, or close Android Studio, scrcpy or another tab with this page).";
+
 interface Lane { iface: number; out: number; in: number }
 
 /** The service lane: a vendor interface with bulk OUT 0x04 and bulk IN 0x85. */
@@ -68,7 +78,7 @@ async function n3(d: USBDevice, lane: Lane, out: (f: Uint8Array) => Promise<unkn
   const plan = blackboxPlan();
   await out(plan.probe).catch(() => { /* gone: the wait for the enable reports it */ });
   const probe = (await answer(d, lane.in, 1500, 0x19, 0x31).catch(() => undefined))?.[0];
-  if (probe === undefined) throw new Error(`The goggles' log export did not answer. Restart the goggles and try again. ${only}`);
+  if (probe === undefined) throw new Error(`The goggles' log export did not answer. Restart the goggles and try again. ` + (onWindows ? ZADIG + " " : "") + OTHER_PROGRAMS + ` ${only}`);
   if (probe === 0xd7) throw new Error("The goggles' log export is busy. Wait a moment, then try again.");
   if (probe !== 0xe8 && probe !== 0x00) throw new Error(`The goggles' log export refused the request (answer ${hex(probe)}). ${only}`);
   log("sending the ADB enable…");
@@ -87,10 +97,7 @@ export async function enableAdb(log: (s: string) => void, o: EnableOpts): Promis
   if (!lane) { await d.close().catch(() => {}); throw new Error("The goggles' service interface was not found: power them on fully, then try again."); }
   try { await d.claimInterface(lane.iface); } catch (e) {
     await d.close().catch(() => {});
-    const win = /Windows/i.test(navigator.userAgent);
-    throw new Error(`ADB is off and the flasher could not turn it on: the goggles' service interface did not open (${e instanceof Error ? e.message : e}). ` + (win
-      ? `Zadig is not set correctly: on Windows this interface must use the WinUSB driver (DJI Assistant or earlier Zadig use leave libusb-win32 on it). In Zadig choose Options → List All Devices, pick "BULK Interface (Interface 4)" (USB ID 2CA3 0020 04), select WinUSB and click Replace Driver. Then unplug the goggles, plug them in and connect again.`
-      : `Close DJI Assistant and other programs using the goggles, then try again.`));
+    throw new Error(`ADB is off and the flasher could not turn it on: the goggles' service interface did not open (${e instanceof Error ? e.message : e}). ` + (onWindows ? ZADIG + " " : "") + OTHER_PROGRAMS);
   }
   let off = () => {};
   const gone = new Promise<void>((res) => {

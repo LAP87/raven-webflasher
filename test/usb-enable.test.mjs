@@ -83,6 +83,8 @@ test("the page's choice is sent as picked, the log says what the goggles reporte
 test("no answer from the log export: nothing is sent after the probe", async t => {
   const silent = fakeGoggles({ onEnable: () => {} }), e1 = await fails(t, enable(silent));
   assert.match(e1.message, /log export did not answer/);
+  // points at the common Windows causes: a stale ADB server and the wrong USB driver
+  assert.match(e1.message, /adb kill-server/);
   assert.equal(silent.wire.length, HANDSHAKE + 1);
 
   const empty = n3Goggles({}, new Uint8Array(0)), e2 = await fails(t, enable(empty));
