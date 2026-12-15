@@ -9,11 +9,15 @@
 //  - N3: no /vendor install is possible (Enforcing policy, no permissive toggle). RAVEN runs as a
 //    non-persistent RAM-daemon trial instead — stage the receiver bins on /data under the root ADB
 //    shell and launch analog_view, which loads the Sparrow2 hook, starts rk_analogd and draws
-//    VIDEO0 itself (the build's `ram` descriptor). Nothing is written to /vendor; see installN3.
+//    VIDEO0 itself (the build's `ram` descriptor). DJI's GUI plane is hidden for the trial by a
+//    small LD_PRELOAD helper (n3-hide-gui.so), installed once as a flat /vendor file through the
+//    two-domain route (su remounts, dji_services writes) and launched via the log-export lane; see
+//    n3HideStockGui(). See installN3.
 import { compatible, identify, IDENTITY_QUERY, models, type Identity, type Route } from "./models.ts";
 import type { Bundle, RamDescriptor } from "./builds.ts";
 import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
-import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
+import { enableAdb as enableAdbOverUsb, runN3ServiceCommand } from "./usb-enable.ts";
+import { remountVendor } from "./vendor.ts";
 import { PROBE, RAVEN, RAVEN_N3, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
 import { isRootContext, observeSelinux, readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
@@ -243,6 +247,11 @@ export class RealGoggles implements Goggles {
       `[ -x ${shq(entry)} ] && TG_UI_FONTS=${shq(`${ram.root}/${ram.fonts}`)} ${shq(entry)} stop >/dev/null 2>&1; ` +
       `pkill -x ${RAVEN_N3.process} 2>/dev/null; pkill -x rk_analogd 2>/dev/null; true`).catch(() => {});
     for (let i = 0; i < 10 && (await this.n3Alive()); i++) await wait(300);
+    // The trial stops the stock UI while it owns VIDEO0. If analog_view was killed instead of
+    // stopped, nothing restarted it: bring the goggles back to a usable stock UI.
+    await this.need().sh(
+      `[ "$(getprop init.svc.dji_glasses)" = running ] || ` +
+      `{ setprop dji.glasses_service 1; setprop ctl.start dji_glasses; }`).catch(() => {});
     log("stopped the running RAM trial");
   }
 
@@ -255,20 +264,27 @@ export class RealGoggles implements Goggles {
     while (Date.now() - t0 < N3_START_GRACE_MS) {
       await wait(1000);
       if (!(await this.n3Alive())) return false;   // exited during start: the log says why
+      const vs = (await this.need().sh(`cat ${shq(`${ram.run_root}/twotoz_analog/view.status`)} 2>/dev/null`)).out;
+      if (/^state=error/m.test(vs)) {
+        const msg = vs.match(/^msg=(.*)$/m)?.[1] ?? "error";
+        log(`analog_view: ${msg}`);
+        return false;
+      }
       const kv = await this.n3StatusKV(ram.ipc);
       if (!Object.keys(kv).length) continue;
       if (!told) { told = true; log(`receiver: demod=${kv.demod ?? "?"} usb=${kv.usb ?? "?"} cfg=${kv.cfg ?? "?"} stream=${kv.stream ?? "?"}`); }
       if (kv.demod && kv.demod !== lastDemod) lastDemod = kv.demod;
       if (kv.demod === "unavailable") { log("the CP Fusion hook was rejected (demod=unavailable)"); return false; }
-      if (kv.usb === "1" && kv.demod === "quadversity") {
-        log(`receiver up: signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
+      // the receiver is usable once the tune has actually succeeded (mode=analog, tune_error=0)
+      if (kv.usb === "1" && kv.demod === "quadversity" && kv.mode === "analog" && kv.tune_error === "0") {
+        log(`receiver up: freq=${kv.freq_mhz ?? "?"} MHz signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
         return true;
       }
     }
-    // still running at the grace deadline but the Sparrow link never confirmed: report, treat as
-    // started (the daemon is up; it keeps retrying the hook and the window)
-    log(`analog_view is running; the Sparrow2 link has not confirmed yet (demod=${lastDemod || "?"})`);
-    return this.n3Alive();
+    // still running at the grace deadline but the Sparrow link never confirmed: fail, so the error
+    // is visible instead of reporting a trial that never tuned.
+    log(`analog_view did not tune in time (demod=${lastDemod || "?"})`);
+    return false;
   }
 
   async state(): Promise<GogState> {
@@ -410,6 +426,22 @@ export class RealGoggles implements Goggles {
     const staged = pkg.files.filter((f) => ram.push.some((p) => f.path === p.replace(/\/$/, "") || f.path.startsWith(p)));
     if (!staged.length) throw new Error("the package has no files to stage for the N3 RAM route");
     await this.n3Stop(ram, log);   // end any earlier trial (restores stock digital first)
+    // The stock agent needs its receiver up before the hook load resets it: a trial started right
+    // after the UI came back fails the first SET_BW (the hook is up, the RF is not). Let it settle.
+    log("waiting for the stock receiver to settle…");
+    await wait(20_000);
+    // The receiver's run state is kept on /data and survives a trial (a power cycle does not clear
+    // it). A stale l1c.cfg tells analog_view the Sparrow2 hook is still loaded, so it skips loading
+    // it and rk_analogd talks to a stock receiver: the tune then fails (-3) and the viewer exits. A
+    // stale gui_hidden/gui_hide keeps the stock GUI hidden behind it. Clear the state so every RAM
+    // trial starts from a fresh receiver.
+    const stale = [
+      `${ram.ipc}/l1c.cfg`, `${ram.ipc}/analog.status`, `${ram.ipc}/analog.cmd`, `${ram.ipc}/sdr-canvas.bin`,
+      `${ram.run_root}/display/gui_hidden`, `${ram.run_root}/display/gui_hide`, `${ram.run_root}/display/popup.lock`,
+      `${ram.run_root}/twotoz_analog/view.lock`,
+    ];
+    await dev.sh(`rm -f ${stale.map(shq).join(" ")}`);
+    await this.n3HideStockGui(log);
 
     o.step("upload");
     const dirs = new Set<string>([ram.run_root]);
@@ -427,9 +459,18 @@ export class RealGoggles implements Goggles {
     log("starting analog_view (loads the Sparrow2 hook, starts rk_analogd, draws VIDEO0)…");
     const entry = `${ram.root}/${ram.entry}`, fonts = `${ram.root}/${ram.fonts}`;
     const args = (ram.args ?? []).map(shq).join(" ");
-    // setsid + detach so the viewer keeps running after the one-shot ADB shell returns
-    const launch = await dev.sh(
-      `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid ${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`);
+    // setsid + detach so the viewer keeps running after the one-shot ADB shell returns. Close the
+    // shell's inherited descriptors in the child: otherwise the background viewer keeps the ADB
+    // shell stream open and the flasher waits on the launch forever. The timeout is a safety net.
+    const launchCmd =
+      `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid sh -c ` +
+      `'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0" "$@"' ` +
+      `${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`;
+    let launch = await dev.sh(launchCmd, 8000);
+    if (launch.code !== 0) {
+      log(`launch failed (${launch.out.trim().slice(-120)}); trying again…`);
+      launch = await dev.sh(launchCmd, 8000);
+    }
     if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
 
     o.step("health");
@@ -443,6 +484,86 @@ export class RealGoggles implements Goggles {
     if (tail) log(`logs: ${tail.slice(-800)}`);
     await this.n3Stop(ram);
     return { ok: false, rolledBack: false, error: "analog_view did not come up (see the log)" };
+  }
+
+  /** N3 RAM trial: DJI's stock UI owns the GUI plane (GRAP0, plane 5) that covers VIDEO0. The last
+   *  frame stays even after the UI stops, and only the UI process's own display handle may change
+   *  that plane's blending. So launch the stock UI once through the dji_services lane with a small
+   *  LD_PRELOAD helper (n3-hide-gui.so) that sets the GUI plane's blending alpha to 0 as soon as it
+   *  pushes its first frame, then stop it again. The hidden state persists for the trial. The helper
+   *  and the launcher script are installed once (flat /vendor file via the two-domain route). */
+  private async n3HideStockGui(log: (s: string) => void): Promise<void> {
+    const dev = this.need();
+    const usb = dev.usb;
+    if (!usb) throw new Error("the N3 GUI hide needs the USB device");
+    const res = await fetch("/n3-hide-gui.so");
+    if (!res.ok) throw new Error(`could not load n3-hide-gui.so (HTTP ${res.status})`);
+    const data = new Uint8Array(await res.arrayBuffer());
+    let want = String(data.length);
+    if (globalThis.crypto?.subtle) {
+      const d = await crypto.subtle.digest("SHA-256", data);
+      want = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("") + ":" + data.length;
+    }
+    const deviceHash = async (path: string) => {
+      const out = (await dev.sh(`(sha256sum ${shq(path)} 2>/dev/null || true); wc -c < ${shq(path)} 2>/dev/null || true`)).out.trim().split(/\s+/);
+      // sha256sum gives "<hash> <path>"; the wc line is just "<size>"
+      if (out.length >= 3 && out[0].length === 64) return `${out[0]}:${out[out.length - 1]}`;
+      return out[out.length - 1] || "";
+    };
+    if (!want || want.endsWith(":0")) throw new Error("the N3 GUI hide helper is empty");
+    const have = await deviceHash("/vendor/n3_hide_gui.so");
+    if (have !== want) {
+      log("installing the N3 GUI hide helper (small flat file in /vendor, two-domain)…");
+      await dev.push("/data/dji/.raven_n3_hide_gui_stage", data, 0o644);
+      const rw = await remountVendor((cmd) => dev.sh(cmd), "rw");
+      if (!rw.ok) throw new Error(`could not remount /vendor read-write (observed ${rw.observed})`);
+      try {
+        const r = await runN3ServiceCommand(usb,
+          "cp /data/dji/.raven_n3_hide_gui_stage /vendor/n3_hide_gui.so && sync && chmod 755 /vendor/n3_hide_gui.so && sync");
+        if (r.error) throw new Error(`service lane: ${r.error}`);
+        if ((await deviceHash("/vendor/n3_hide_gui.so")) !== want) throw new Error("the GUI hide helper did not verify in /vendor (hash/size mismatch)");
+        await dev.sh("rm -f /data/dji/.raven_n3_hide_gui_stage");
+      } finally {
+        const ro = await remountVendor((cmd) => dev.sh(cmd), "ro");
+        if (!ro.ok) log(`warning: /vendor is not read-only now (observed ${ro.observed})`);
+      }
+      log("GUI hide helper installed");
+    }
+    const script = [
+      "#!/system/bin/sh",
+      "setprop dji.glasses_service 0",
+      "sleep 1",
+      "killall -9 dji_glasses 2>/dev/null",
+      "sleep 1",
+      "rm -f /data/dji/hide_gui.log",
+      "setsid /system/bin/sh -c 'exec env LD_PRELOAD=/vendor/n3_hide_gui.so /system/bin/dji_glasses -g -f' </dev/null >/dev/null 2>&1 &",
+      "i=0",
+      "while [ $i -lt 60 ]; do",
+      "  grep -q '^hide plane' /data/dji/hide_gui.log 2>/dev/null && break",
+      "  sleep 0.2",
+      "  i=$((i+1))",
+      "done",
+      "killall -9 dji_glasses 2>/dev/null",
+      "echo done >> /data/dji/hide_gui.log",
+      "sync",
+      "",
+    ].join("\n");
+    await dev.push("/data/dji/raven_hidden_ui.sh", new TextEncoder().encode(script), 0o755);
+    log("hiding DJI's GUI plane for the trial…");
+    // The launcher blocks until the hide is done, so background it on the service lane and poll
+    // the log over ADB instead of waiting for the lane's reply.
+    const r = await runN3ServiceCommand(usb, "sh /data/dji/raven_hidden_ui.sh >/dev/null 2>&1 &");
+    if (r.error) throw new Error(`could not hide the stock GUI: ${r.error}`);
+    let hidden = false, done = false;
+    for (let i = 0; i < 60; i++) {
+      await wait(250);
+      const out = (await dev.sh("cat /data/dji/hide_gui.log 2>/dev/null || true")).out;
+      if (/^hide plane/m.test(out)) hidden = true;
+      if (/^done\s*$/m.test(out)) { done = true; break; }
+    }
+    if (!hidden) throw new Error("the stock GUI was not hidden (no hide log)");
+    if (!done) log("warning: the GUI hide launcher did not report done in time");
+    log("stock GUI hidden");
   }
 
   // The G3 route: SELinux is permissive, so the whole install runs over the ADB shell.
