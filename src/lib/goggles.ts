@@ -251,29 +251,36 @@ export class RealGoggles implements Goggles {
     log("stopped the running RAM trial");
   }
 
-  /** Wait for the viewer to come up: its process stays alive and the receiver reports the Sparrow2
-   *  link with the CP Fusion hook loaded (usb=1, demod=quadversity). A rejected hook
-   *  (demod=unavailable) fails. Without a VTX there is no picture yet, which is not a failure. */
+  /** Wait for the viewer to come up and tune: its process stays alive, the receiver reports the
+   *  Sparrow2 link with the CP Fusion hook loaded (usb=1, demod=quadversity) and the tune actually
+   *  succeeded (mode=analog, tune_error=0). A rejected hook (demod=unavailable) or a view error
+   *  fails. Without a VTX the tune still succeeds (signal_db low), so that is not a failure. */
   private async n3WaitUp(ram: RamDescriptor, log: (s: string) => void): Promise<boolean> {
     const t0 = Date.now();
     let told = false, lastDemod = "";
     while (Date.now() - t0 < N3_START_GRACE_MS) {
       await wait(1000);
       if (!(await this.n3Alive())) return false;   // exited during start: the log says why
+      const vs = (await this.need().sh(`cat ${shq(`${ram.run_root}/twotoz_analog/view.status`)} 2>/dev/null`)).out;
+      if (/^state=error/m.test(vs)) {
+        const msg = vs.match(/^msg=(.*)$/m)?.[1] ?? "error";
+        log(`analog_view: ${msg}`);
+        return false;
+      }
       const kv = await this.n3StatusKV(ram.ipc);
       if (!Object.keys(kv).length) continue;
       if (!told) { told = true; log(`receiver: demod=${kv.demod ?? "?"} usb=${kv.usb ?? "?"} cfg=${kv.cfg ?? "?"} stream=${kv.stream ?? "?"}`); }
       if (kv.demod && kv.demod !== lastDemod) lastDemod = kv.demod;
       if (kv.demod === "unavailable") { log("the CP Fusion hook was rejected (demod=unavailable)"); return false; }
-      if (kv.usb === "1" && kv.demod === "quadversity") {
-        log(`receiver up: signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
+      if (kv.usb === "1" && kv.demod === "quadversity" && kv.mode === "analog" && kv.tune_error === "0") {
+        log(`receiver up: freq=${kv.freq_mhz ?? "?"} MHz signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
         return true;
       }
     }
-    // still running at the grace deadline but the Sparrow link never confirmed: report, treat as
-    // started (the daemon is up; it keeps retrying the hook and the window)
-    log(`analog_view is running; the Sparrow2 link has not confirmed yet (demod=${lastDemod || "?"})`);
-    return this.n3Alive();
+    // still running at the grace deadline but the tune never succeeded: fail visibly instead of
+    // reporting a trial that is not showing anything.
+    log(`analog_view did not tune in time (demod=${lastDemod || "?"})`);
+    return false;
   }
 
   async state(): Promise<GogState> {
