@@ -444,7 +444,11 @@ export class RealGoggles implements Goggles {
     await this.n3HideStockGui(log);
 
     o.step("upload");
-    const dirs = new Set<string>([ram.run_root]);
+    // The viewer and receiver write their status/lock files under run_root; on a fresh /data
+    // those directories do not exist yet and analog_view exits silently without them.
+    const dirs = new Set<string>([
+      ram.run_root, ram.ipc, `${ram.run_root}/twotoz_analog`, `${ram.run_root}/display`,
+    ]);
     for (const f of staged) dirs.add(`${ram.root}/${f.path}`.replace(/\/[^/]+$/, ""));
     const mk = await dev.sh(`umask 022; rm -rf ${shq(ram.root)} && mkdir -p ${[...dirs].map(shq).join(" ")}`);
     if (mk.code !== 0) throw new Error(`cannot prepare ${ram.root}: ${mk.out.trim().slice(-200)}`);
@@ -531,6 +535,10 @@ export class RealGoggles implements Goggles {
     }
     const script = [
       "#!/system/bin/sh",
+      "LOCK=/data/dji/raven_hidden_ui.lock",
+      "[ -d \"$LOCK\" ] && exit 0",
+      "mkdir -p \"$LOCK\" || exit 0",
+      "trap 'rm -rf \"$LOCK\"' EXIT",
       "setprop dji.glasses_service 0",
       "sleep 1",
       "killall -9 dji_glasses 2>/dev/null",
