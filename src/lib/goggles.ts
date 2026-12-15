@@ -9,11 +9,15 @@
 //  - N3: no /vendor install is possible (Enforcing policy, no permissive toggle). RAVEN runs as a
 //    non-persistent RAM-daemon trial instead — stage the receiver bins on /data under the root ADB
 //    shell and launch analog_view, which loads the Sparrow2 hook, starts rk_analogd and draws
-//    VIDEO0 itself (the build's `ram` descriptor). Nothing is written to /vendor; see installN3.
+//    VIDEO0 itself (the build's `ram` descriptor). DJI's GUI plane is hidden for the trial by a
+//    small LD_PRELOAD helper (n3-hide-gui.so), installed once as a flat /vendor file through the
+//    two-domain route (su remounts, dji_services writes) and launched via the log-export lane; see
+//    n3HideStockGui(). See installN3.
 import { compatible, identify, IDENTITY_QUERY, models, type Identity, type Route } from "./models.ts";
 import type { Bundle, RamDescriptor } from "./builds.ts";
 import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
-import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
+import { enableAdb as enableAdbOverUsb, runN3ServiceCommand } from "./usb-enable.ts";
+import { remountVendor } from "./vendor.ts";
 import { PROBE, RAVEN, RAVEN_N3, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
 import { isRootContext, observeSelinux, readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
@@ -437,6 +441,7 @@ export class RealGoggles implements Goggles {
       `${ram.run_root}/twotoz_analog/view.lock`,
     ];
     await dev.sh(`rm -f ${stale.map(shq).join(" ")}`);
+    await this.n3HideStockGui(log);
 
     o.step("upload");
     const dirs = new Set<string>([ram.run_root]);
@@ -479,6 +484,86 @@ export class RealGoggles implements Goggles {
     if (tail) log(`logs: ${tail.slice(-800)}`);
     await this.n3Stop(ram);
     return { ok: false, rolledBack: false, error: "analog_view did not come up (see the log)" };
+  }
+
+  /** N3 RAM trial: DJI's stock UI owns the GUI plane (GRAP0, plane 5) that covers VIDEO0. The last
+   *  frame stays even after the UI stops, and only the UI process's own display handle may change
+   *  that plane's blending. So launch the stock UI once through the dji_services lane with a small
+   *  LD_PRELOAD helper (n3-hide-gui.so) that sets the GUI plane's blending alpha to 0 as soon as it
+   *  pushes its first frame, then stop it again. The hidden state persists for the trial. The helper
+   *  and the launcher script are installed once (flat /vendor file via the two-domain route). */
+  private async n3HideStockGui(log: (s: string) => void): Promise<void> {
+    const dev = this.need();
+    const usb = dev.usb;
+    if (!usb) throw new Error("the N3 GUI hide needs the USB device");
+    const res = await fetch("/n3-hide-gui.so");
+    if (!res.ok) throw new Error(`could not load n3-hide-gui.so (HTTP ${res.status})`);
+    const data = new Uint8Array(await res.arrayBuffer());
+    let want = String(data.length);
+    if (globalThis.crypto?.subtle) {
+      const d = await crypto.subtle.digest("SHA-256", data);
+      want = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("") + ":" + data.length;
+    }
+    const deviceHash = async (path: string) => {
+      const out = (await dev.sh(`(sha256sum ${shq(path)} 2>/dev/null || true); wc -c < ${shq(path)} 2>/dev/null || true`)).out.trim().split(/\s+/);
+      // sha256sum gives "<hash> <path>"; the wc line is just "<size>"
+      if (out.length >= 3 && out[0].length === 64) return `${out[0]}:${out[out.length - 1]}`;
+      return out[out.length - 1] || "";
+    };
+    if (!want || want.endsWith(":0")) throw new Error("the N3 GUI hide helper is empty");
+    const have = await deviceHash("/vendor/n3_hide_gui.so");
+    if (have !== want) {
+      log("installing the N3 GUI hide helper (small flat file in /vendor, two-domain)…");
+      await dev.push("/data/dji/.raven_n3_hide_gui_stage", data, 0o644);
+      const rw = await remountVendor((cmd) => dev.sh(cmd), "rw");
+      if (!rw.ok) throw new Error(`could not remount /vendor read-write (observed ${rw.observed})`);
+      try {
+        const r = await runN3ServiceCommand(usb,
+          "cp /data/dji/.raven_n3_hide_gui_stage /vendor/n3_hide_gui.so && sync && chmod 755 /vendor/n3_hide_gui.so && sync");
+        if (r.error) throw new Error(`service lane: ${r.error}`);
+        if ((await deviceHash("/vendor/n3_hide_gui.so")) !== want) throw new Error("the GUI hide helper did not verify in /vendor (hash/size mismatch)");
+        await dev.sh("rm -f /data/dji/.raven_n3_hide_gui_stage");
+      } finally {
+        const ro = await remountVendor((cmd) => dev.sh(cmd), "ro");
+        if (!ro.ok) log(`warning: /vendor is not read-only now (observed ${ro.observed})`);
+      }
+      log("GUI hide helper installed");
+    }
+    const script = [
+      "#!/system/bin/sh",
+      "setprop dji.glasses_service 0",
+      "sleep 1",
+      "killall -9 dji_glasses 2>/dev/null",
+      "sleep 1",
+      "rm -f /data/dji/hide_gui.log",
+      "setsid /system/bin/sh -c 'exec env LD_PRELOAD=/vendor/n3_hide_gui.so /system/bin/dji_glasses -g -f' </dev/null >/dev/null 2>&1 &",
+      "i=0",
+      "while [ $i -lt 60 ]; do",
+      "  grep -q '^hide plane' /data/dji/hide_gui.log 2>/dev/null && break",
+      "  sleep 0.2",
+      "  i=$((i+1))",
+      "done",
+      "killall -9 dji_glasses 2>/dev/null",
+      "echo done >> /data/dji/hide_gui.log",
+      "sync",
+      "",
+    ].join("\n");
+    await dev.push("/data/dji/raven_hidden_ui.sh", new TextEncoder().encode(script), 0o755);
+    log("hiding DJI's GUI plane for the trial…");
+    // The launcher blocks until the hide is done, so background it on the service lane and poll
+    // the log over ADB instead of waiting for the lane's reply.
+    const r = await runN3ServiceCommand(usb, "sh /data/dji/raven_hidden_ui.sh >/dev/null 2>&1 &");
+    if (r.error) throw new Error(`could not hide the stock GUI: ${r.error}`);
+    let hidden = false, done = false;
+    for (let i = 0; i < 60; i++) {
+      await wait(250);
+      const out = (await dev.sh("cat /data/dji/hide_gui.log 2>/dev/null || true")).out;
+      if (/^hide plane/m.test(out)) hidden = true;
+      if (/^done\s*$/m.test(out)) { done = true; break; }
+    }
+    if (!hidden) throw new Error("the stock GUI was not hidden (no hide log)");
+    if (!done) log("warning: the GUI hide launcher did not report done in time");
+    log("stock GUI hidden");
   }
 
   // The G3 route: SELinux is permissive, so the whole install runs over the ADB shell.

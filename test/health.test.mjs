@@ -68,6 +68,7 @@ async function installN3Ram(up, { ram = N3_RAM } = {}) {
     push: async (path) => { pushed.push(path); },
   });
   g.n3Stop = async () => { sh.push("stop"); };
+  g.n3HideStockGui = async () => { sh.push("hide-gui"); };
   g.n3WaitUp = async () => up;
   let result, thrown;
   try {
@@ -78,7 +79,7 @@ async function installN3Ram(up, { ram = N3_RAM } = {}) {
   return { result, thrown, steps, sh, pushed, logs };
 }
 
-test("N3 stages only the receiver bins and fonts, launches analog_view, no /vendor or SELinux", async () => {
+test("N3 hides the stock GUI, stages only the receiver bins and fonts, launches analog_view", async () => {
   const { result, steps, sh, pushed } = await installN3Ram(true);
   assert.equal(result.ok, true);
   assert.equal(steps.at(-1), "finish");
@@ -93,8 +94,9 @@ test("N3 stages only the receiver bins and fonts, launches analog_view, no /vend
   assert.ok(sh.some(c => /TG_UI_FONTS=.*\/data\/raven\/ram\/lib\/ui.* setsid .*\/data\/raven\/ram\/mods\/twotoz_analog\/bin\/analog_view/.test(c)));
   assert.ok(sh.some(c => /chmod 755 .*analog_view.* .*rk_analogd/.test(c)));
   assert.equal(sh[0], "stop", "any earlier trial is stopped first");
-  // nothing touches /vendor, a remount or SELinux
-  assert.ok(!sh.some(c => /\/vendor|remount|setenforce|devmem|tgd commit/.test(c)));
+  assert.ok(sh.includes("hide-gui"), "the stock GUI plane is hidden before the trial");
+  // staging/launch touches no /vendor, remount or SELinux (the GUI hide helper is its own step)
+  assert.ok(!sh.slice(2).some(c => /\/vendor|remount|setenforce|devmem|tgd commit/.test(c)));
 });
 
 test("N3 reports the viewer log and stops when analog_view does not come up", async () => {
