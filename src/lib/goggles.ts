@@ -447,9 +447,13 @@ export class RealGoggles implements Goggles {
     log("starting analog_view (loads the Sparrow2 hook, starts rk_analogd, draws VIDEO0)…");
     const entry = `${ram.root}/${ram.entry}`, fonts = `${ram.root}/${ram.fonts}`;
     const args = (ram.args ?? []).map(shq).join(" ");
-    // setsid + detach so the viewer keeps running after the one-shot ADB shell returns
+    // setsid + detach so the viewer keeps running after the one-shot ADB shell returns. Close the
+    // shell's inherited descriptors in the child: otherwise the background viewer keeps the ADB
+    // shell stream open and the flasher waits on the launch forever. The timeout is a safety net.
     const launch = await dev.sh(
-      `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid ${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`);
+      `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid sh -c ` +
+      `'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0" "$@"' ` +
+      `${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`, 8000);
     if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
 
     o.step("health");

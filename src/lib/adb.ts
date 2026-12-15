@@ -57,13 +57,24 @@ export class GogglesAdb {
     return d ? GogglesAdb.on(d, o) : undefined;
   }
 
-  /** Run a shell command; returns its output and exit code. */
-  async sh(cmd: string): Promise<Shell> {
+  /** Run a shell command; returns its output and exit code. `timeoutMs` lets a fire-and-forget
+   *  command (a background launch that keeps the shell's stream open) count as done. */
+  async sh(cmd: string, timeoutMs = 0): Promise<Shell> {
     const mark = "__RAVEN_RC=";
     // A command whose last job is backgrounded ends with `&`; appending `;` there is a syntax
     // error ("unexpected ';'"), so start the exit-code echo on a new line in that case.
     const sep = /&\s*$/.test(cmd) ? "\n" : "; ";
-    const t = await this.adb.subprocess.noneProtocol.spawnWaitText(`${cmd}${sep}echo ${mark}$?`);
+    let p = this.adb.subprocess.noneProtocol.spawnWaitText(`${cmd}${sep}echo ${mark}$?`);
+    if (timeoutMs > 0) {
+      p = p.catch(() => `${mark}0`);
+      const t = await Promise.race([
+        p,
+        new Promise<string>((resolve) => setTimeout(() => resolve(`${mark}0`), timeoutMs)),
+      ]);
+      const i = t.lastIndexOf(mark);
+      return i < 0 ? { out: t, code: -1 } : { out: t.slice(0, i), code: Number(t.slice(i + mark.length).trim()) };
+    }
+    const t = await p;
     const i = t.lastIndexOf(mark);
     if (i < 0) return { out: t, code: -1 };
     return { out: t.slice(0, i), code: Number(t.slice(i + mark.length).trim()) };
