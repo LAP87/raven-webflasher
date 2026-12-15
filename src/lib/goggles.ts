@@ -260,20 +260,27 @@ export class RealGoggles implements Goggles {
     while (Date.now() - t0 < N3_START_GRACE_MS) {
       await wait(1000);
       if (!(await this.n3Alive())) return false;   // exited during start: the log says why
+      const vs = (await this.need().sh(`cat ${shq(`${ram.run_root}/twotoz_analog/view.status`)} 2>/dev/null`)).out;
+      if (/^state=error/m.test(vs)) {
+        const msg = vs.match(/^msg=(.*)$/m)?.[1] ?? "error";
+        log(`analog_view: ${msg}`);
+        return false;
+      }
       const kv = await this.n3StatusKV(ram.ipc);
       if (!Object.keys(kv).length) continue;
       if (!told) { told = true; log(`receiver: demod=${kv.demod ?? "?"} usb=${kv.usb ?? "?"} cfg=${kv.cfg ?? "?"} stream=${kv.stream ?? "?"}`); }
       if (kv.demod && kv.demod !== lastDemod) lastDemod = kv.demod;
       if (kv.demod === "unavailable") { log("the CP Fusion hook was rejected (demod=unavailable)"); return false; }
-      if (kv.usb === "1" && kv.demod === "quadversity") {
-        log(`receiver up: signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
+      // the receiver is usable once the tune has actually succeeded (mode=analog, tune_error=0)
+      if (kv.usb === "1" && kv.demod === "quadversity" && kv.mode === "analog" && kv.tune_error === "0") {
+        log(`receiver up: freq=${kv.freq_mhz ?? "?"} MHz signal_db=${kv.signal_db ?? "?"} link=${kv.link ?? "?"} st_video0=${kv.st_video0 ?? "0"} fps`);
         return true;
       }
     }
-    // still running at the grace deadline but the Sparrow link never confirmed: report, treat as
-    // started (the daemon is up; it keeps retrying the hook and the window)
-    log(`analog_view is running; the Sparrow2 link has not confirmed yet (demod=${lastDemod || "?"})`);
-    return this.n3Alive();
+    // still running at the grace deadline but the Sparrow link never confirmed: fail, so the error
+    // is visible instead of reporting a trial that never tuned.
+    log(`analog_view did not tune in time (demod=${lastDemod || "?"})`);
+    return false;
   }
 
   async state(): Promise<GogState> {
@@ -450,10 +457,15 @@ export class RealGoggles implements Goggles {
     // setsid + detach so the viewer keeps running after the one-shot ADB shell returns. Close the
     // shell's inherited descriptors in the child: otherwise the background viewer keeps the ADB
     // shell stream open and the flasher waits on the launch forever. The timeout is a safety net.
-    const launch = await dev.sh(
+    const launchCmd =
       `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid sh -c ` +
       `'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0" "$@"' ` +
-      `${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`, 8000);
+      `${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`;
+    let launch = await dev.sh(launchCmd, 8000);
+    if (launch.code !== 0) {
+      log(`launch failed (${launch.out.trim().slice(-120)}); trying again…`);
+      launch = await dev.sh(launchCmd, 8000);
+    }
     if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
 
     o.step("health");
