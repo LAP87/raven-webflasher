@@ -143,7 +143,7 @@ test("N3 state reports a running RAM trial from the daemon, not from /vendor", a
     if (cmd === SHELL_ID) return { code: 0, out: "uid=0(root) gid=0(root)\n" };
     if (cmd === SHELL_CONTEXT) return { code: 0, out: "u:r:su:s0\n" };
     if (/pidof analog_view/.test(cmd)) return { code: 0, out: "up\n" };   // our viewer is running
-    if (/cat \/data\/raven\/ram\/version/.test(cmd)) return { code: 0, out: "v0.1.7-abc1234\n" };
+    if (/cat \/data\/raven\/current\/version/.test(cmd)) return { code: 0, out: "v0.1.7-abc1234\n" };
     return { code: 0, out: PROBE_OUT };
   } });
   const st = await g.state();

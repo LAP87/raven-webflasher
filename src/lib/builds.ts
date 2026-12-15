@@ -24,13 +24,14 @@ export interface Build {
 }
 
 export interface RamDescriptor {
-  root: string;          // the /data stage root the flasher owns (e.g. /data/raven/ram)
+  root: string;          // the /data stage root the flasher owns (e.g. /data/raven/current)
   data_root: string;     // what a full teardown removes (e.g. /data/raven)
   run_root: string;      // the writable run root to create (e.g. /data/raven/run)
   ipc: string;           // the receiver IPC dir (status, canvas) under run_root
-  push: string[];        // package path prefixes to stage onto root (e.g. mods/…/, lib/ui/)
+  push: string[];        // package path prefixes to stage onto root (e.g. mods/…/, bin/, core/)
   entry: string;         // the binary to launch, relative to root (analog_view)
   daemon: string;        // the receiver daemon, relative to root (rk_analogd)
+  tgd?: string;          // the runtime supervisor inside root (bin/tgd)
   fonts: string;         // the UI font dir relative to root, passed as TG_UI_FONTS
   args: string[];        // launch arguments for entry
 }

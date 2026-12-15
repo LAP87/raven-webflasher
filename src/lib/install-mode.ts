@@ -20,18 +20,18 @@ export const RAVEN = {
   treeMode: "0771",
 } as const;
 
-/** N3 RAM-daemon runtime (raven-analog/raven ram_descriptor): RAVEN on the N3 is never installed
- *  into /vendor (its Enforcing policy forbids it and offers no permissive toggle). The flasher
- *  stages the receiver bins on /data and launches them under the root ADB shell; analog_view draws
- *  VIDEO0 itself. These stable defaults let `state` detect a running trial before a build (whose
- *  own `ram` descriptor is authoritative) has been chosen. */
+/** N3 runtime shared by the flasher's trial: the standalone package extracted under
+ *  /data/raven/current, with tgd starting the modded dji_glasses in the root ADB domain
+ *  (u:r:su:s0) and analog_view presenting VIDEO0 beneath it. The SELinux policy stays Enforcing;
+ *  nothing goes under /vendor. `build.ram` is authoritative once a build is chosen. */
 export const RAVEN_N3 = {
-  root: "/data/raven/ram",
+  root: "/data/raven/current",
   dataRoot: "/data/raven",
   run: "/data/raven/run",
   ipc: "/data/raven/run/raven-analog",
   status: "/data/raven/run/raven-analog/analog.status",
-  version: "/data/raven/ram/version",
+  version: "/data/raven/current/version",
+  tgd: "bin/tgd",
   entry: "mods/twotoz_analog/bin/analog_view",
   daemon: "mods/twotoz_analog/bin/rk_analogd",
   fonts: "lib/ui",

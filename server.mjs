@@ -65,7 +65,9 @@ export function checkRam(r, s = (v, n = 200) => String(v ?? "").slice(0, n)) {
   if (!req.every((k) => typeof r[k] === "string" && r[k])) return null;
   return {
     root: s(r.root), data_root: s(r.data_root), run_root: s(r.run_root), ipc: s(r.ipc),
-    push: arr(r.push), entry: s(r.entry), daemon: s(r.daemon), fonts: s(r.fonts), args: arr(r.args),
+    push: arr(r.push), entry: s(r.entry), daemon: s(r.daemon),
+    ...(typeof r.tgd === "string" && r.tgd ? { tgd: s(r.tgd) } : {}),
+    fonts: s(r.fonts), args: arr(r.args),
   };
 }
 

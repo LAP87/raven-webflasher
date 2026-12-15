@@ -13,7 +13,7 @@
 import { compatible, identify, IDENTITY_QUERY, models, type Identity, type Route } from "./models.ts";
 import type { Bundle, RamDescriptor } from "./builds.ts";
 import { GogglesAdb, adbDevice, pickGoggles, type AdbOpts } from "./adb.ts";
-import { enableAdb as enableAdbOverUsb } from "./usb-enable.ts";
+import { enableAdb as enableAdbOverUsb, runN3ServiceCommand, type N3ServiceResult } from "./usb-enable.ts";
 import { PROBE, RAVEN, RAVEN_N3, parseProbe, classify, type InstallMode, type TgdStatus } from "./install-mode.ts";
 import { readPackage, type Package } from "./package.ts";
 import { isRootContext, observeSelinux, readSelinux, selinuxDetails, selinuxSummary, type SelinuxCheck } from "./selinux.ts";
@@ -110,6 +110,7 @@ export class RealGoggles implements Goggles {
   private lastSelinux?: SelinuxCheck;
   private adbOpts: AdbOpts;
   enable: typeof enableAdbOverUsb = enableAdbOverUsb;   // the ADB enable (tests replace it)
+  runN3Service: typeof runN3ServiceCommand = runN3ServiceCommand;   // the dji_services lane (tests replace it)
   private pkgs = new Map<string, Package>();
   constructor(adbOpts: AdbOpts = {}) { this.adbOpts = adbOpts; }
 
@@ -218,7 +219,7 @@ export class RealGoggles implements Goggles {
   private ramPaths(bundle?: Bundle): RamDescriptor {
     return bundle?.build.ram ?? {
       root: RAVEN_N3.root, data_root: RAVEN_N3.dataRoot, run_root: RAVEN_N3.run, ipc: RAVEN_N3.ipc,
-      push: [], entry: RAVEN_N3.entry, daemon: RAVEN_N3.daemon, fonts: RAVEN_N3.fonts, args: [],
+      push: [], entry: RAVEN_N3.entry, daemon: RAVEN_N3.daemon, tgd: RAVEN_N3.tgd, fonts: RAVEN_N3.fonts, args: [],
     };
   }
 
@@ -235,15 +236,97 @@ export class RealGoggles implements Goggles {
     return kv;
   }
 
-  /** Stop a running RAM trial: ask analog_view to restore stock digital (best effort), then make
-   *  sure both processes are gone. Never throws. */
+  /** Stop a running N3 trial: ask analog_view to leave VIDEO0, stop the tgd session (it stops
+   *  the modded dji_glasses and restores the stock UI), then make sure the trial processes are
+   *  gone. Never throws. */
   private async n3Stop(ram: RamDescriptor, log: (s: string) => void = () => {}): Promise<void> {
     const entry = `${ram.root}/${ram.entry}`;
+    const tgd = `${ram.root}/${ram.tgd ?? RAVEN_N3.tgd}`;
+    const fonts = `${ram.root}/${ram.fonts}`;
     await this.need().sh(
-      `[ -x ${shq(entry)} ] && TG_UI_FONTS=${shq(`${ram.root}/${ram.fonts}`)} ${shq(entry)} stop >/dev/null 2>&1; ` +
-      `pkill -x ${RAVEN_N3.process} 2>/dev/null; pkill -x rk_analogd 2>/dev/null; true`).catch(() => {});
-    for (let i = 0; i < 10 && (await this.n3Alive()); i++) await wait(300);
+      `[ -x ${shq(entry)} ] && TG_UI_FONTS=${shq(fonts)} TG_MOD_ID=twotoz_analog ${shq(entry)} stop >/dev/null 2>&1; ` +
+      `[ -x ${shq(tgd)} ] && ${shq(tgd)} stop >/dev/null 2>&1; ` +
+      `pkill -x ${RAVEN_N3.process} 2>/dev/null; pkill -x rk_analogd 2>/dev/null; ` +
+      `for p in $(pidof dji_glasses); do tr '\\0' '\\n' < /proc/$p/environ 2>/dev/null | grep -q ${shq(ram.root)} && kill -9 $p 2>/dev/null; done; true`).catch(() => {});
+    for (let i = 0; i < 20 && (await this.n3Alive()); i++) await wait(300);
+    await wait(500);
+    // The trial stops the stock UI while it owns VIDEO0. If analog_view was killed instead of
+    // stopped, nothing restarted it: bring the goggles back to a usable stock UI.
+    await this.need().sh(
+      `[ "$(getprop init.svc.dji_glasses)" = running ] || ` +
+      `{ setprop dji.glasses_service 1; setprop ctl.start dji_glasses; }`).catch(() => {});
     log("stopped the running RAM trial");
+  }
+
+  /** Run one command as uid 0 in u:r:dji_services:s0 through the N3 service lane, if the lane is
+   *  attached to the ADB device. */
+  private async n3ServiceCommand(cmd: string, log: (s: string) => void): Promise<N3ServiceResult> {
+    const dev = this.need();
+    if (!dev.usb) return { reply: null, error: "the service lane is not available" };
+    const r = await this.runN3Service(dev.usb, cmd);
+    if (r.error) log(`service lane: ${r.error}`);
+    return r;
+  }
+
+  /** Stop the stock UI before tgd spawns RAVEN's preloaded one. In su:s0 ctl.stop stops init's
+   *  service but the dji_services process can survive and keep planes 5/6 over VIDEO0; the
+   *  dji_services lane is the one domain SELinux lets kill it. */
+  private async n3StopStockUi(log: (s: string) => void): Promise<boolean> {
+    const dev = this.need();
+    const r = await dev.sh(`setprop ctl.stop dji_glasses; sleep 1; pidof dji_glasses 2>/dev/null || true`);
+    const pids = r.out.trim().split(/\s+/).filter((p) => /^\d+$/.test(p));
+    if (!pids.length) { log("the stock UI is stopped."); return true; }
+    log(`stopping the surviving stock UI (pid ${pids.join(", ")}) through the service lane.`);
+    const res = await this.n3ServiceCommand(`kill -9 ${pids.join(" ")}`, log);
+    if (res.error) return false;
+    for (let i = 0; i < 10; i++) {
+      await wait(200);
+      const left = await dev.sh(`pidof dji_glasses 2>/dev/null || true`);
+      const now = left.out.trim().split(/\s+/).filter((p) => /^\d+$/.test(p));
+      if (!pids.some((p) => now.includes(p))) return true;
+    }
+    log("the stock UI is still running.");
+    return false;
+  }
+
+  /** Wait until the loader inside the preloaded dji_glasses has every module and has drawn. */
+  private async n3WaitUi(ram: RamDescriptor, log: (s: string) => void): Promise<boolean> {
+    const healthPath = `${ram.run_root}/health`, bcPath = `${ram.run_root}/breadcrumb`;
+    const t0 = Date.now();
+    let last = "";
+    while (Date.now() - t0 < 15_000) {
+      const r = await this.need().sh(
+        `cat ${shq(healthPath)} 2>/dev/null; echo; cat ${shq(bcPath)} 2>/dev/null; echo; pidof dji_glasses 2>/dev/null || true`);
+      const lines = r.out.replaceAll("\r", "").split("\n");
+      const health = lines.find((l) => l.includes("pid=")) ?? "";
+      const kv: Record<string, string> = {};
+      for (const tok of health.split(/\s+/)) { const i = tok.indexOf("="); if (i > 0) kv[tok.slice(0, i)] = tok.slice(i + 1); }
+      const done = lines.some((l) => l.trim() === "done");
+      const loaded = Number(kv.loaded ?? -1), expected = Number(kv.expected ?? -1), pid = Number(kv.pid ?? -1);
+      const alive = lines.some((l) => l.trim().split(/\s+/).includes(String(pid)) && pid > 0);
+      last = `loaded=${kv.loaded ?? "?"}/${kv.expected ?? "?"} breadcrumb=${done ? "done" : "?"} pid=${kv.pid ?? "?"}`;
+      if (loaded > 0 && loaded === expected && done && alive) {
+        log(`modded dji_glasses ready (${last})`);
+        return true;
+      }
+      await wait(200);
+    }
+    log(`the modded UI did not become ready (${last || "no health report"})`);
+    return false;
+  }
+
+  /** Start RAVEN's runtime from /data (tgd in the root ADB domain): stop the stock UI, spawn the
+   *  preloaded dji_glasses (core.display GUI lease + 5D keys), wait until its modules are loaded. */
+  private async n3StartUi(ram: RamDescriptor, log: (s: string) => void): Promise<void> {
+    const dev = this.need();
+    const tgd = `${ram.root}/${ram.tgd ?? RAVEN_N3.tgd}`;
+    if (!(await this.n3StopStockUi(log)))
+      throw new Error("could not stop the stock UI: the N3 service lane did not allow killing it in dji_services");
+    log("starting the RAVEN UI runtime (tgd start).");
+    const r = await dev.sh(`${shq(tgd)} start --detach 2>&1`);
+    const j = parseJson(r.out);
+    if (!j || j.ok !== true) throw new Error(`tgd start failed: ${r.out.trim().slice(-300) || `exit ${r.code}`}`);
+    if (!(await this.n3WaitUi(ram, log))) throw new Error("the modded dji_glasses did not load its modules");
   }
 
   /** Wait for the viewer to come up: its process stays alive and the receiver reports the Sparrow2
@@ -393,10 +476,12 @@ export class RealGoggles implements Goggles {
     return st.model === "N3" ? this.installN3(bundle, o) : this.installG3(bundle, o);
   }
 
-  // The N3 runs the package as a non-persistent RAM-daemon trial: the receiver bins and fonts are
-  // staged on /data under the root ADB shell and analog_view is launched from there. It loads the
-  // Sparrow2 hook on-device, starts rk_analogd next to it and draws VIDEO0 itself. Nothing is
-  // written to /vendor and SELinux is never toggled; the target is always RAM here.
+  // The N3 runs the standalone package as a non-persistent trial from /data under the root ADB
+  // shell (u:r:su:s0). The whole package is staged under /data/raven/current; tgd (built with
+  // -DRK_N3 so TG_PATH_CURRENT is /data/raven/current) starts the preloaded dji_glasses there -
+  // core.display provides the GUI-hide lease and 5D key filter - and analog_view draws VIDEO0
+  // beneath it with TG_MOD_ID/RK_GUI_ALPHA=0. Nothing is written to /vendor and SELinux stays
+  // Enforcing; teardown stops both and restores the stock UI.
   private async installN3(bundle: Bundle, o: RunOpts): Promise<RunResult> {
     const { log } = o;
     const dev = this.need();
@@ -410,9 +495,27 @@ export class RealGoggles implements Goggles {
     const staged = pkg.files.filter((f) => ram.push.some((p) => f.path === p.replace(/\/$/, "") || f.path.startsWith(p)));
     if (!staged.length) throw new Error("the package has no files to stage for the N3 RAM route");
     await this.n3Stop(ram, log);   // end any earlier trial (restores stock digital first)
+    // The stock agent needs its receiver up before the hook load resets it: a trial started right
+    // after the UI came back fails the first SET_BW (the hook is up, the RF is not). Let it settle.
+    log("waiting for the stock receiver to settle…");
+    await wait(20_000);
+    // The receiver's run state is kept on /data and survives a trial (a power cycle does not clear
+    // it). A stale l1c.cfg tells analog_view the Sparrow2 hook is still loaded, so it skips loading
+    // it and rk_analogd talks to a stock receiver: the tune then fails (-3) and the viewer exits. A
+    // stale gui_hidden/gui_hide keeps the stock GUI hidden behind it. Clear the state so every RAM
+    // trial starts from a fresh receiver and a fresh tgd session.
+    const stale = [
+      `${ram.ipc}/l1c.cfg`, `${ram.ipc}/analog.status`, `${ram.ipc}/analog.cmd`, `${ram.ipc}/sdr-canvas.bin`,
+      `${ram.run_root}/display/gui_hidden`, `${ram.run_root}/display/gui_hide`, `${ram.run_root}/display/popup.lock`,
+      `${ram.run_root}/twotoz_analog/view.lock`,
+      `${ram.run_root}/stop.req`, `${ram.run_root}/session`, `${ram.run_root}/health`, `${ram.run_root}/breadcrumb`,
+      `${ram.run_root}/crash`, `${ram.run_root}/session.lock`,
+    ];
+    await dev.sh(`rm -f ${stale.map(shq).join(" ")}`);
 
     o.step("upload");
-    const dirs = new Set<string>([ram.run_root]);
+    const dirs = new Set<string>([ram.root, ram.run_root, `${ram.data_root}/config`, `${ram.data_root}/data`,
+      `${ram.data_root}/state`, `${ram.data_root}/log`]);
     for (const f of staged) dirs.add(`${ram.root}/${f.path}`.replace(/\/[^/]+$/, ""));
     const mk = await dev.sh(`umask 022; rm -rf ${shq(ram.root)} && mkdir -p ${[...dirs].map(shq).join(" ")}`);
     if (mk.code !== 0) throw new Error(`cannot prepare ${ram.root}: ${mk.out.trim().slice(-200)}`);
@@ -420,27 +523,44 @@ export class RealGoggles implements Goggles {
     const total = staged.reduce((n, f) => n + f.size, 0);
     let done = 0;
     for (const f of staged) { await dev.push(`${ram.root}/${f.path}`, f.data, f.mode); done += f.size; o.progress(done, total); }
-    await dev.sh(`chmod 755 ${shq(`${ram.root}/${ram.entry}`)} ${shq(`${ram.root}/${ram.daemon}`)}`);
+    await dev.push(`${ram.root}/index`, new TextEncoder().encode(pkg.index), 0o644);
+    const entry = `${ram.root}/${ram.entry}`, fonts = `${ram.root}/${ram.fonts}`;
+    const tgd = `${ram.root}/${ram.tgd ?? RAVEN_N3.tgd}`;
+    const daemon = `${ram.root}/${ram.daemon}`, splash = `${ram.root}/bin/raven-splash`;
+    await dev.sh(`chmod 755 ${[...new Set([entry, daemon, tgd, splash])].map(shq).join(" ")} 2>/dev/null; true`);
     await dev.push(`${ram.root}/version`, new TextEncoder().encode(pkg.dir), 0o644);
 
     o.step("start");
-    log("starting analog_view (loads the Sparrow2 hook, starts rk_analogd, draws VIDEO0)…");
-    const entry = `${ram.root}/${ram.entry}`, fonts = `${ram.root}/${ram.fonts}`;
-    const args = (ram.args ?? []).map(shq).join(" ");
-    // setsid + detach so the viewer keeps running after the one-shot ADB shell returns
-    const launch = await dev.sh(
-      `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} setsid ${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`);
-    if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
+    try {
+      log("starting the RAVEN UI runtime (tgd start).");
+      await this.n3StartUi(ram, log);
+      log("starting analog_view (loads the Sparrow2 hook, starts rk_analogd, draws VIDEO0).");
+      const args = (ram.args ?? []).map(shq).join(" ");
+      // setsid + detach so the viewer keeps running after the one-shot ADB shell returns. Close the
+      // shell's inherited descriptors in the child: otherwise the background viewer keeps the ADB
+      // shell stream open and the flasher waits on the launch forever. TG_MOD_ID tells analog_view
+      // the modded dji_glasses is its UI parent (do not stop it); RK_GUI_ALPHA=0 hides the stock
+      // OSD through core.display while keeping the 5D joystick.
+      const launch = await dev.sh(
+        `cd ${shq(ram.root)} && TG_UI_FONTS=${shq(fonts)} TG_MOD_ID=twotoz_analog RK_GUI_ALPHA=0 setsid sh -c ` +
+        `'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$0" "$@"' ` +
+        `${shq(entry)} ${args} </dev/null >${shq(`${ram.root}/view.log`)} 2>&1 &`, 8000);
+      if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
 
-    o.step("health");
-    if (await this.n3WaitUp(ram, log)) {
-      o.step("finish");
-      log(`${pkg.dir} is running from RAM`);
-      return { ok: true, rolledBack: false, dir: ram.root };
+      o.step("health");
+      if (await this.n3WaitUp(ram, log)) {
+        o.step("finish");
+        log(`${pkg.dir} is running from RAM`);
+        return { ok: true, rolledBack: false, dir: ram.root };
+      }
+    } catch (e) {
+      log(e instanceof Error ? e.message : String(e));
     }
     const tail = (await dev.sh(
-      `tail -n 20 ${shq(`${ram.root}/view.log`)} 2>/dev/null; tail -n 20 ${shq(`${ram.ipc}/rk_analogd.log`)} 2>/dev/null`)).out.trim();
-    if (tail) log(`logs: ${tail.slice(-800)}`);
+      `tail -n 20 ${shq(`${ram.root}/view.log`)} 2>/dev/null; ` +
+      `tail -n 20 ${shq(`${ram.ipc}/rk_analogd.log`)} 2>/dev/null; ` +
+      `tail -n 20 ${shq(`${ram.data_root}/log/raven.log`)} 2>/dev/null`)).out.trim();
+    if (tail) log(`logs: ${tail.slice(-1200)}`);
     await this.n3Stop(ram);
     return { ok: false, rolledBack: false, error: "analog_view did not come up (see the log)" };
   }

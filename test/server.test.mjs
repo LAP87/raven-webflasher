@@ -55,13 +55,14 @@ test("channel falls back to the release kind", () => {
 
 test("the N3 RAM descriptor is passed through for an N3 entry, and only when complete", () => {
   const ram = {
-    root: "/data/raven/ram", data_root: "/data/raven", run_root: "/data/raven/run",
+    root: "/data/raven/current", data_root: "/data/raven", run_root: "/data/raven/run",
     ipc: "/data/raven/run/raven-analog", push: ["mods/twotoz_analog/", "lib/ui/"],
     entry: "mods/twotoz_analog/bin/analog_view", daemon: "mods/twotoz_analog/bin/rk_analogd",
-    fonts: "lib/ui", args: ["--freq", "5865"],
+    tgd: "bin/tgd", fonts: "lib/ui", args: ["--freq", "5865"],
   };
   const base = { id: "raven-x", model: "N3", standalone: { size: 1, sha256: "a".repeat(64) } };
   assert.deepEqual(checkEntry({ ...base, ram }, null).ram, ram);
+  assert.equal(checkEntry({ ...base, ram: { ...ram, root: "/data/x" } }, null).ram.root, "/data/x");
   // dropped when the model is not N3, or the descriptor is incomplete
   assert.equal(checkEntry({ ...base, model: "G3", ram }, null).ram, undefined);
   assert.equal(checkEntry({ ...base, ram: { root: "/data/raven/ram" } }, null).ram, undefined);
