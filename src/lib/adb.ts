@@ -66,11 +66,14 @@ export class GogglesAdb {
     const sep = /&\s*$/.test(cmd) ? "\n" : "; ";
     let p = this.adb.subprocess.noneProtocol.spawnWaitText(`${cmd}${sep}echo ${mark}$?`);
     if (timeoutMs > 0) {
-      p = p.catch(() => `${mark}0`);
+      // A rejected spawn must not look like a successful command: report it and fail.
+      let rejected: unknown;
+      p = p.catch((e) => { rejected = e; return `${mark}0`; });
       const t = await Promise.race([
         p,
         new Promise<string>((resolve) => setTimeout(() => resolve(`${mark}0`), timeoutMs)),
       ]);
+      if (rejected) return { out: `spawn failed: ${rejected instanceof Error ? rejected.message : String(rejected)}`, code: -1 };
       const i = t.lastIndexOf(mark);
       return i < 0 ? { out: t, code: -1 } : { out: t.slice(0, i), code: Number(t.slice(i + mark.length).trim()) };
     }
