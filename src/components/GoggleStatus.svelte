@@ -5,6 +5,7 @@
     | { kind: "busy"; title: string }
     | { kind: "ready"; rows: [string, string][]; detectionOnly?: boolean }
     | { kind: "work"; title: string; phase: string; pct: number }
+    | { kind: "trial"; title: string; sub: string }
     | { kind: "ok"; title: string; sub: string }
     | { kind: "fail"; title: string; sub: string };
   let { status }: { status: Status } = $props();
@@ -18,7 +19,7 @@
         <img src="/raven-logo-hero.png" alt="RAVEN" />
         <span class="pill {status.kind}">
           <i></i>{status.kind === "plug" ? "Waiting" : status.kind === "busy" ? "Working" : status.kind === "ready" ? "Connected"
-            : status.kind === "work" ? "Flashing" : status.kind === "ok" ? "Done" : "Failed"}
+            : status.kind === "work" ? "Flashing" : status.kind === "trial" ? "Check picture" : status.kind === "ok" ? "Done" : "Failed"}
         </span>
       </div>
 
@@ -50,6 +51,9 @@
         <span class="s">{status.phase}</span>
         <div class="bar"><span style="width:{Math.round(status.pct * 100)}%"></span></div>
         <b class="pct">{Math.round(status.pct * 100)} %</b>
+      {:else if status.kind === "trial"}
+        <b class="t">{status.title}</b>
+        <span class="s">{status.sub}</span>
       {:else if status.kind === "ok"}
         <svg class="mark" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24" /><path d="M15 27 l7 7 l15 -16" /></svg>
         <b class="t">{status.title}</b>
@@ -82,6 +86,7 @@
   .pill.ready i,.pill.ok i{background:var(--lock)}
   .pill.work i,.pill.busy i{background:var(--red);animation:blink 1s ease-in-out infinite}
   .pill.fail i{background:var(--red)}
+  .pill.trial i{background:var(--warn)}
   .pill.plug i{background:var(--warn);animation:blink 1.6s ease-in-out infinite}
   @keyframes blink{50%{opacity:.25}}
   .t{font-size:19px;font-weight:800;letter-spacing:-.01em;margin-top:4px}

@@ -14,6 +14,7 @@
   ];
   const faq = [
     { q: "Which goggles and firmware?", a: `G3 Beta supports stock firmware ${models.G3.firmware}. N3 Early Alpha is on ${models.N3.firmware} only. The flasher detects both models and can install on both; the N3 build is bring-up on the test channel and may not show a picture yet.` },
+    { q: "What about the Goggles N3?", a: "The N3 tooling is still under development and not ready for general use. Don't flash N3 goggles unless you know exactly what you're doing and can recover them yourself. If you're unsure, wait for a release that lists the N3 as supported." },
     { q: "Which setups are supported?", a: "For now only fully stock goggles. tinkerglass isn't supported yet: adding RAVEN to tinkerglass is coming later. Until then, remove tinkerglass before you install RAVEN. Other mods, mod loaders or modified firmware are not supported: the flasher looks for them and installs nothing next to them." },
     { q: "How do I remove RAVEN?", a: "Open the flasher, connect the goggles and click Remove RAVEN (under On the goggles). Then restart the goggles once (off and on): they are fully stock again. Your saved channels stay on the goggles in case you install RAVEN again." },
     { q: "Can I update the DJI firmware?", a: "Remove RAVEN before changing DJI firmware. Each model needs a specific firmware version. Check compatibility before updating." },
