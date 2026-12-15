@@ -154,6 +154,9 @@
     { id: "finish", label: (t) => (t === "ram" ? "Running from RAM" : "Keep it, boot start") },
   ];
   const order: Phase[] = ["download", "upload", "start", "finish"];
+  // The N3 start check cannot tell what the wearer sees. Keep the build's model
+  // available for the result even if the goggles disconnect during the refresh.
+  const n3TrialStarted = $derived(!!run?.ok && !run.remove && (run.build?.model === "N3" || st?.model === "N3"));
   // what the goggles' screen on the right shows
   const status = $derived.by((): Status => {
     if (busy) return { kind: "busy", title: busy };
@@ -167,8 +170,9 @@
       };
     }
     if (screen === "done" && run) {
+      if (n3TrialStarted) return { kind: "trial", title: "N3 trial started", sub: "Picture unconfirmed" };
       return run.ok
-        ? { kind: "ok", title: run.remove ? "RAVEN removed" : "Ready to fly", sub: run.remove ? "Back to stock digital." : st?.model === "N3" ? "Analog is live on VIDEO0" : "Select Aircraft → ANALOG" }
+        ? { kind: "ok", title: run.remove ? "RAVEN removed" : "Ready to fly", sub: run.remove ? "Back to stock digital." : "Select Aircraft → ANALOG" }
         : { kind: "fail", title: run.rolledBack ? "Rolled back" : "That did not work", sub: run.rolledBack ? "Your previous version is back." : "The log on the left says why." };
     }
     if (st && detectionOnly) {
@@ -258,13 +262,13 @@
           <div class="route alone">
             <b>{st.model === "N3" ? (st.raven ? "RAVEN is running from RAM" : "Runs from RAM") : st.raven ? "RAVEN is on these goggles" : "Installs standalone"}</b>
             <span>{st.model === "N3"
-              ? "On the N3 RAVEN runs the analog receiver from RAM: it is staged on /data and started over ADB, draws its own view on VIDEO0 (no entry in DJI's menu), and leaves nothing behind after a reboot."
+              ? "The N3 trial runs from RAM and ends on reboot. RAVEN uses its own view without adding an entry to DJI’s menu."
               : st.raven
               ? "Install another build over it, or manage it below. Only ANALOG is added to Select Aircraft."
               : "RAVEN brings its own small runtime: nothing else is needed. It adds one entry to the goggles: ANALOG in Select Aircraft."}</span>
           </div>
           {#if st.mode.note}<div class="msg">{st.mode.note}</div>{/if}
-          {#if st.model === "N3"}<div class="msg warn">N3 support is Early Alpha. RAVEN runs from RAM only: nothing is written to the goggles and SELinux is never touched, so a reboot returns them fully to stock. There is no entry in DJI's menu — the analog view comes up on its own, and its 5D controls drive scan and channel. Only firmware {models.N3.firmware} is supported.</div>{/if}
+          {#if st.model === "N3"}<div class="msg warn">N3 Early Alpha supports firmware {models.N3.firmware} only. The trial can start even if the goggles show only the background. Check the picture in the goggles.</div>{/if}
           <div class="msg warn">Don't upgrade or downgrade the DJI firmware while RAVEN is on the goggles. {st.model} support requires {st.model === "N3" ? models.N3.firmware : models.G3.firmware}. Remove RAVEN first if you must change firmware.</div>
           {#if blocked}<div class="msg warn">{blocked}</div>{/if}
         {/if}
@@ -339,11 +343,16 @@
       <section class="col enter">
         {#if screen === "done"}
           <div class="result" class:bad={!run.ok}>
-            <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
-              : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
-            <p>{run.ok ? (run.remove ? "The stock UI is running. Restart the goggles once (off and on) to finish: that also returns the radio fully to stock." : run.target === "ram" ? (st?.model === "N3" ? "Analog is running on VIDEO0 now — use the goggles' 5D to scan and pick a channel. A reboot ends it and returns the goggles to stock." : "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had.")
-              : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG.${st?.model === "N3" ? " N3 is bring-up: it may not show a picture yet, and it does not start at power-on." : ""} Don't upgrade or downgrade the DJI firmware from now on: ${st?.model === "N3" ? "N3" : "G3"} support requires ${st?.model === "N3" ? models.N3.firmware : models.G3.firmware}.`)
-              : run.error ?? ""}</p>
+            {#if n3TrialStarted}
+              <h1>N3 trial started</h1>
+              <p><strong>Picture unconfirmed.</strong> Check for live camera video in the goggles. If you see only the background, choose “Copy the log” below and report what you saw.</p>
+            {:else}
+              <h1>{run.ok ? (run.remove ? "RAVEN removed" : run.target === "ram" ? `${run.build?.title} runs from RAM` : `${run.build?.title} is installed`)
+                : run.rolledBack ? "Health check failed: your previous version is back" : "That did not work"}</h1>
+              <p>{run.ok ? (run.remove ? "The stock UI is running. Restart the goggles once (off and on) to finish: that also returns the radio fully to stock." : run.target === "ram" ? "Try it now: Select Aircraft → ANALOG. A reboot brings back what you had."
+                : `${st?.bootStart ? "Starts at every boot. " : ""}In the goggles: Select Aircraft → ANALOG. Don't upgrade or downgrade the DJI firmware from now on: G3 support requires ${models.G3.firmware}.`)
+                : run.error ?? ""}</p>
+            {/if}
           </div>
         {/if}
         <div class="card">
