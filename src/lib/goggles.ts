@@ -476,6 +476,17 @@ export class RealGoggles implements Goggles {
       launch = await dev.sh(launchCmd, 8000);
     }
     if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
+    // The detached launch occasionally returns before the viewer exists (the background job is
+    // lost when the shell session closes). Verify it is running and launch again if not.
+    for (let attempt = 0; ; attempt++) {
+      await wait(600);
+      const pid = (await dev.sh("pidof analog_view 2>/dev/null || true")).out.trim();
+      if (pid) break;
+      if (attempt >= 2) throw new Error("could not launch analog_view: it is not running");
+      log("analog_view did not start; launching again…");
+      launch = await dev.sh(launchCmd, 8000);
+      if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
+    }
 
     o.step("health");
     if (await this.n3WaitUp(ram, log)) {
