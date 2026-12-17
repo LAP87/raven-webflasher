@@ -444,7 +444,11 @@ export class RealGoggles implements Goggles {
     await this.n3HideStockGui(log);
 
     o.step("upload");
-    const dirs = new Set<string>([ram.run_root]);
+    // The viewer and receiver write their status/lock files under run_root; on a fresh /data
+    // those directories do not exist yet and analog_view exits silently without them.
+    const dirs = new Set<string>([
+      ram.run_root, ram.ipc, `${ram.run_root}/twotoz_analog`, `${ram.run_root}/display`,
+    ]);
     for (const f of staged) dirs.add(`${ram.root}/${f.path}`.replace(/\/[^/]+$/, ""));
     const mk = await dev.sh(`umask 022; rm -rf ${shq(ram.root)} && mkdir -p ${[...dirs].map(shq).join(" ")}`);
     if (mk.code !== 0) throw new Error(`cannot prepare ${ram.root}: ${mk.out.trim().slice(-200)}`);
@@ -472,6 +476,17 @@ export class RealGoggles implements Goggles {
       launch = await dev.sh(launchCmd, 8000);
     }
     if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
+    // The detached launch occasionally returns before the viewer exists (the background job is
+    // lost when the shell session closes). Verify it is running and launch again if not.
+    for (let attempt = 0; ; attempt++) {
+      await wait(600);
+      const pid = (await dev.sh("pidof analog_view 2>/dev/null || true")).out.trim();
+      if (pid) break;
+      if (attempt >= 2) throw new Error("could not launch analog_view: it is not running");
+      log("analog_view did not start; launching again…");
+      launch = await dev.sh(launchCmd, 8000);
+      if (launch.code !== 0) throw new Error(`could not launch analog_view: ${launch.out.trim().slice(-200)}`);
+    }
 
     o.step("health");
     if (await this.n3WaitUp(ram, log)) {
@@ -531,6 +546,10 @@ export class RealGoggles implements Goggles {
     }
     const script = [
       "#!/system/bin/sh",
+      "LOCK=/data/dji/raven_hidden_ui.lock",
+      "[ -d \"$LOCK\" ] && exit 0",
+      "mkdir -p \"$LOCK\" || exit 0",
+      "trap 'rm -rf \"$LOCK\"' EXIT",
       "setprop dji.glasses_service 0",
       "sleep 1",
       "killall -9 dji_glasses 2>/dev/null",
